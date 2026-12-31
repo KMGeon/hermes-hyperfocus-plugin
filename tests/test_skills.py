@@ -60,6 +60,20 @@ else:
 """
 
 
+def test_archived_instructions_match_the_installation(tmp_path):
+    home = install(tmp_path)
+    [archive] = tmp_path.glob("hyperfocus-*.zip")
+    docs = (home / "plugins/hyperfocus/README.md").read_text(encoding="utf-8")
+    assert archive.name in docs
+    for command in (
+        "hyperfocus:dev",
+        "/hyperfocus report",
+        "/hyperfocus goal",
+        "skills.disabled",
+    ):
+        assert command in docs
+
+
 def test_skill_lifecycle_in_installed_hermes(tmp_path):
     home = install(tmp_path)
     local = home / "skills/dev/SKILL.md"

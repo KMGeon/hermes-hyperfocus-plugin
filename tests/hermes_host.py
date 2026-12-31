@@ -9,6 +9,8 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
+# Hermes guards HOME/.hermes from tests even when HOME itself is disposable.
+PROFILE = "test-profile"
 APP_PYTHON = (
     "/Applications/Hermes Agent.app/Contents/Resources/agent-payload/venv/bin/python"
 )
@@ -22,7 +24,7 @@ sys.addaudithook(offline)
 
 
 def install(tmp):
-    home = tmp / ".hermes"
+    home = tmp / PROFILE
     subprocess.run(
         [sys.executable, "-B", str(ROOT / "scripts/bundle.py"), str(tmp)], check=True
     )
@@ -47,7 +49,7 @@ def run_host(tmp, script, *args):
         cwd=tmp,
         env={
             "HOME": str(tmp),
-            "HERMES_HOME": str(tmp / ".hermes"),
+            "HERMES_HOME": str(tmp / PROFILE),
             "HERMES_DISABLE_LAZY_INSTALLS": "1",
             "TMPDIR": str(tmp),
             "PATH": os.defpath,

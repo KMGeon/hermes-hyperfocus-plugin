@@ -96,6 +96,7 @@ class Evidence:
     browser: int | None = None
     version: int = 0
     running: dict[int, tuple[int, str]] = field(default_factory=dict)
+    reading: set[int] = field(default_factory=set)
     checks: dict[str, int] = field(default_factory=dict)
     full: set[int] = field(default_factory=set)
     partial: set[int] = field(default_factory=set)
@@ -104,6 +105,7 @@ class Evidence:
     def invalidate(self):
         self.version += 1
         self.checks.clear()
+        self.reading.clear()
         self.full.clear()
         self.partial.clear()
 
@@ -113,9 +115,21 @@ class Evidence:
             if not label:
                 self.invalidate()
                 return
-            self.checks.pop(label, None)
+            # A new independent run replaces the previous result. Concurrent
+            # runs with this label share the worst outcome until they finish.
+            if (self.version, label) not in self.running.values():
+                self.checks.pop(label, None)
             if len(self.running) < 32:
                 self.running[hash(event.tool_call_id)] = (self.version, label)
+            else:
+                self.incomplete = True
+        elif event.tool_name == "read_file":
+            if len(self.reading) < 32:
+                self.reading.add(hash(event.tool_call_id))
+            else:
+                self.incomplete = True
+        elif event.tool_name == "browser_exec":
+            self.browser = None
         elif event.tool_name in {
             "delegate_task",
             "execute_code",
@@ -134,8 +148,26 @@ class Evidence:
             label = check_name(event.args)
             if not label:
                 self.invalidate()
-            elif self.terminal is not None and began == (self.version, label) and edits:
-                self.checks[label] = self.terminal
+            elif began == (self.version, label) and edits:
+                if self.terminal is None:
+                    self.incomplete = True
+                elif not self.checks.get(label):
+                    self.checks[label] = self.terminal
+            return
+        if name == "read_file":
+            token = hash(event.tool_call_id)
+            if token in self.reading:
+                self.reading.remove(token)
+                if data:
+                    self._read(event.args, data, edits)
+            return
+        if name == "browser_exec":
+            code = _exit(data) if data else None
+            self.browser = (
+                code
+                if code is not None and data.get("success") is (code == 0)
+                else None
+            )
             return
         if not data:
             return
@@ -157,12 +189,6 @@ class Evidence:
                     and _text(r.get("content"))
                     for r in results[:100]
                 )
-        elif name == "browser_exec":
-            code = _exit(data)
-            if code is not None and data.get("success") is (code == 0):
-                self.browser = code
-        elif name == "read_file":
-            self._read(event.args, data, edits)
 
     def _read(self, args, data, edits):
         path = data.get("resolved_path") or args.get("path")

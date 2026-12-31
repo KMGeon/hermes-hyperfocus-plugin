@@ -1,6 +1,6 @@
 name: hyperfocus
-version: "0.2.0"
-description: "Help Hermes agents follow through, check requested outcomes, and report blockers."
+version: "0.3.0"
+description: "Help Hermes agents check outcomes, report gaps and draft goals. Includes one on-demand development skill."
 author: KMGeon
 kind: standalone
 manifest_version: 1

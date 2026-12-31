@@ -114,7 +114,11 @@ def start(ctx, event):
         if (
             fresh
             and reminders
-            and (request.expected or len(event.conversation_history) >= 24)
+            and (
+                request.expected
+                or request.checks
+                or len(event.conversation_history) >= 24
+            )
         ):
             return AddContext(CHECK + request.hint())
     except Exception:

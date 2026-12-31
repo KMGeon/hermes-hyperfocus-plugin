@@ -220,6 +220,8 @@ class Record:
         if detail := self.summary():
             lines.append(detail.strip())
         lines.extend(self.evidence.lines(len(self.edits)))
+        if self.request.checks:
+            lines.append("Suggested checks: " + " ".join(self.request.checks))
         return "\n".join(lines)[:1200]
 
 

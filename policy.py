@@ -83,6 +83,39 @@ _KO_TOTAL = re.compile(
 )
 _LIST = re.compile(r"^(?:[-*+] |[0-9]{1,2}[.)] )\S", re.M)
 
+# Only add static checks for a direct request. Captured text, filenames and
+# quoted instructions must never be copied into a later system message.
+_INDIRECT = re.compile(
+    r"[?？]|번역|설명|방법|할 수 있|가능할|"
+    r"\b(?:translate|explain|how (?:to|can|do|would)|is it possible)\b"
+)
+_CHECKS = (
+    (
+        re.compile(r"비교(?:해|하|를)|조사(?:해|하|를)|\b(?:research|compare)\b"),
+        "Match each claim to its source, date and conditions. Flag conflicting evidence.",
+    ),
+    (
+        re.compile(
+            r"(?:보고서|안내문|회의록|제안서|문서|초안).{0,40}(?:작성|정리|써|만들|저장)|"
+            r"\b(?:write|draft|prepare|save) .{0,40}\b(?:report|guide|memo|minutes|proposal)\b"
+        ),
+        "Check audience and format. If saving was requested, re-read the saved result.",
+    ),
+    (
+        re.compile(
+            r"계산(?:해|하|을)|집계(?:해|하|를)|\b(?:calculate|reconcile|sum up)\b"
+        ),
+        "Compare totals and units with the inputs. Check for missing or duplicate rows.",
+    ),
+    (
+        re.compile(
+            r"브라우저.{0,50}(?:확인|조회|접수|신청)|"
+            r"\b(?:check|verify|view) .{0,60}\bbrowser\b"
+        ),
+        "Verify the actual state in the browser. Never resubmit an uncertain action.",
+    ),
+)
+
 
 def _normal(text):
     return (
@@ -106,14 +139,18 @@ class Request:
     quiet: bool = False
     expected: int = 0
     unit: str = ""
+    checks: tuple[str, ...] = ()
 
     def hint(self):
-        if not self.expected:
-            return ""
-        return (
-            f" The request appears to ask for {self.expected} items. Match each to a distinct "
-            "result and its evidence. Identify gaps or blockers. Do not count tool calls as items."
+        count = (
+            (
+                f" The request appears to ask for {self.expected} items. Match each to a distinct "
+                "result and its evidence. Identify gaps or blockers. Do not count tool calls as items."
+            )
+            if self.expected
+            else ""
         )
+        return count + "".join(" " + check for check in self.checks)
 
     def gap(self, reply):
         """Only report a possible mismatch. A match never proves completion."""
@@ -168,11 +205,16 @@ def assess(message) -> Request:
     check = _REMOTE_ONLY.sub("", flat) if _CHECK_REQUEST.search(flat) else flat
     if _LIMIT.search(check):
         return Request(quiet=True)
-    if not _INTENT.search(flat) or _AMBIGUOUS.search(flat) or _QUOTED.search(text):
+    if _QUOTED.search(text) or _INDIRECT.search(flat):
         return Request()
+    checks = tuple(note for pattern, note in _CHECKS if pattern.search(flat))
+    if not _INTENT.search(flat) or _AMBIGUOUS.search(flat):
+        return Request(checks=checks)
     matches = list(_COUNT.finditer(flat))
     if len(matches) != 1 or len(_QUANTITY.findall(flat)) > 1:
-        return Request()
+        return Request(checks=checks)
     m = matches[0]
     n = _number(m["n"])
-    return Request(expected=n, unit=_unit(m["u"])) if n >= 2 else Request()
+    if n < 2:
+        return Request(checks=checks)
+    return Request(expected=n, unit=_unit(m["u"]), checks=checks)

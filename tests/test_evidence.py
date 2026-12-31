@@ -108,14 +108,52 @@ def test_readback_must_match_path_and_follow_last_edit(plugin):
         write(host, "turn1", path=PRIVATE)
         assert "Files changed: 1" in report(host)
         file = {"content": "1|" + PRIVATE, "total_lines": 1, "truncated": False}
+        began(host, "read_file", {"path": "different"})
         emit(host, "read_file", file, {"path": "different"})
         assert "Read back: 0" in report(host)
+        began(host, "read_file", {"path": PRIVATE})
         emit(host, "read_file", dict(file, truncated=True), {"path": PRIVATE})
         assert "Partial: 1" in report(host) and "Read back: 0" in report(host)
+        began(host, "read_file", {"path": PRIVATE})
         emit(host, "read_file", file, {"path": PRIVATE})
         assert "Read back: 1" in report(host) and PRIVATE not in report(host)
         write(host, "turn1", path=PRIVATE)
         assert "Read back: 0" in report(host)
+
+
+def test_late_read_is_not_a_readback_of_the_new_contents(plugin):
+    with make_host(plugin) as host:
+        start(host)
+        args = {"path": "report.md"}
+        content = dict(content="1|old", total_lines=1, truncated=False)
+        began(host, "read_file", args, "before")
+        write(host, "turn1")
+        emit(host, "read_file", content, args, "before")
+        assert "Read back: 0. Partial: 0" in report(host)
+        emit(host, "read_file", content, args, "no-start")
+        assert "Read back: 0. Partial: 0" in report(host)
+
+
+def test_earlier_parallel_success_cannot_hide_a_different_failure(plugin):
+    with make_host(plugin) as host:
+        start(host)
+        a, b = {"command": "pytest tests/a"}, {"command": "pytest tests/b"}
+        began(host, "terminal", a, "a")
+        began(host, "terminal", b, "b")
+        emit(host, "terminal", {"exit_code": 1}, b, "b", status="error")
+        emit(host, "terminal", {"exit_code": 0}, a, "a")
+        assert "pytest exit 1" in report(host)
+        terminal(host, "pytest", 0)
+        assert "pytest exit 0" in report(host) and "pytest exit 1" not in report(host)
+
+
+def test_latest_unknown_browser_outcome_clears_old_status(plugin):
+    with make_host(plugin) as host:
+        start(host, edited=False)
+        emit(host, "browser_exec", {"success": True, "exit_code": 0})
+        assert "Browser exit 0" in report(host)
+        emit(host, "browser_exec", {"error": "uncertain"}, cid="second", status="error")
+        assert "Browser exit 0" not in report(host)
 
 
 @pytest.mark.parametrize(
