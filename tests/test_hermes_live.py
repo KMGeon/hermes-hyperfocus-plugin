@@ -37,6 +37,9 @@ for platform in ("cli", "subagent", "cron"):
 
 from gateway.session_context import set_session_vars
 from hermes_cli.middleware import apply_llm_request_middleware
+from pathlib import Path
+from tools.builtin.files.tool import write_file_tool
+from tools.calls import _emit_post_tool_call_hook
 from tools.todo_tool import TodoStore, todo_tool
 
 session = dict(session_id="test-cli", platform="cli")
@@ -46,9 +49,17 @@ def start(turn_id):
     plugins.invoke_hook("pre_llm_call", **session, turn_id=turn_id, is_first_turn=False, conversation_history=[],
                         user_message="파서를 수정하고 테스트를 돌려 주세요.")
 
+target = Path.cwd() / "report.txt"
+def write(turn_id):
+    output = write_file_tool(str(target), turn_id, session_id="test-cli")
+    assert target.read_text() == turn_id, output
+    _emit_post_tool_call_hook(session_id="test-cli", turn_id=turn_id, function_name="write_file",
+                              tool_call_id="file-"+turn_id, function_args={"path":str(target)},
+                              result=output)
+
 def verify(attempt):
     return plugins.get_pre_verify_continue_message(
-        **session, coding=True, changed_paths=["parser.py"], attempt=attempt,
+        **session, coding=False, changed_paths=[str(target)], attempt=attempt,
         final_response="테스트를 돌려볼게요.")
 
 def request(turn_id, count):
@@ -72,12 +83,14 @@ command = plugins.get_plugin_command_handler("hyperfocus")
 assert "1 open" in command("status", source="cli", **session)
 
 start("first")
+write("first")
 assert verify(0), "Expected the first verification to request a continuation"
 assert verify(1) is None, "Default limit exceeded"
 plugins.invoke_hook("on_session_end", **session, turn_id="first", completed=True)
 
 # Interrupt a fresh turn before it has spent its one continuation.
 start("second")
+write("second")
 assert plugins.plugin_command_runs_mid_turn("hyperfocus")
 assert command("off", source="cli", **session).startswith("hyperfocus: off")
 assert verify(0) is None, "Turning off must stop an in-flight continuation"

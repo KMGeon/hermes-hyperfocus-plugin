@@ -6,7 +6,7 @@ import json
 import re
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from .detector import is_announced_step
 
@@ -42,11 +42,11 @@ PENDING = (
 # The original detector examines the last sentence. A blocker earlier in the reply
 # must take precedence over a confident-sounding final sentence.
 PAUSE = re.compile(
-    r"[?？]|승인|권한|인증|비밀번호|허락|대기|중단|취소|거절|거부|막혔|불가|못했|"
+    r"[?？]|승인|동의|결재|권한|인증|비밀번호|허락|대기|중단|취소|거절|거부|막혔|불가|못했|"
     r"해\s*주세|알려\s*주|기다|결제|구매|예약|발송|전송|배포|삭제|게시|푸시|"
     r"\b(?:approv\w*|authori[zs]\w*|permission|confirm\w*|credentials?|password|blocked|"
     r"waiting|pending|denied|refused|stop|cancel\w*|cannot|unable|not|nothing|never|deploy\w*|publish\w*|"
-    r"push|send|delete|buy|pay|purchase|book|if|unless)\b",
+    r"consent|go[- ]ahead|sign[- ]off|push|send|delete|buy|pay|purchase|book|if|unless)\b",
     re.I,
 )
 DONE = re.compile(
@@ -110,8 +110,8 @@ def settings(services):
     return limit, reminders
 
 
-def summary(result):
-    """Validate the native todo_list counts, never trusting task text as an instruction."""
+def parse_result(result):
+    """Inspect only bounded, structured tool responses."""
     if isinstance(result, str):
         if len(result) > 131072:
             return None
@@ -121,6 +121,11 @@ def summary(result):
             return None
     if not isinstance(result, dict) or result.get("error") or "not_saved" in result:
         return None
+    return result
+
+
+def summary(result):
+    """Validate the native todo_list counts, never trusting task text as an instruction."""
     counts = result.get("summary")
     if not isinstance(counts, dict):
         return None
@@ -129,6 +134,21 @@ def summary(result):
     if any(type(n) is not int or n < 0 for n in [rev, *nums]) or sum(nums[:4]) != nums[4]:
         return None
     return rev, nums[0] + nums[1]
+
+
+def edit_paths(event, result):
+    """Match Hermes' reported paths, using process-local hashes instead of retaining paths."""
+    if event.tool_name == "patch":
+        if result.get("success") is not True or result.get("no_change"):
+            return set()
+    else:
+        size = result.get("bytes_written")
+        if type(size) is not int or size < 0 or result.get("verified") is False:
+            return set()
+    paths = result.get("files_modified") or [result.get("resolved_path") or event.args.get("path")]
+    if not isinstance(paths, list) or len(paths) > 128:
+        return set()
+    return {hash(p) for p in paths if isinstance(p, str) and p}
 
 
 @dataclass
@@ -145,6 +165,9 @@ class Record:
     notices: int = 0
     last_call: int = -1
     ended: float | None = None
+    edits: set[int] = field(default_factory=set)
+    accepted: set[int] = field(default_factory=set)
+    previous: set[int] = field(default_factory=set)
 
 
 class Ledger:
@@ -169,9 +192,11 @@ class Ledger:
             # A late pre_verify cannot identify which turn it belongs to.
             if previous and previous.ended is None:
                 limit = 0
+            row = Record(event.turn_id, event.platform, limit, reminders, route)
             if previous:
+                row.previous = previous.accepted
                 self._retire(key)
-            self.records[key] = Record(event.turn_id, event.platform, limit, reminders, route)
+            self.records[key] = row
             if len(self.records) > 512:
                 self._retire(next(iter(self.records)))
             return True
@@ -212,14 +237,20 @@ class Ledger:
                 row.unverified = bool(row.pending and claimed)
 
     def observe(self, key, event):
-        if event.tool_name != "todo_list" or not event.tool_call_id:
+        if not event.tool_call_id or not event.turn_id:
             return
-        update = summary(event.result) if event.status == "ok" and not event.error_type else None
+        data = parse_result(event.result) if event.status == "ok" and not event.error_type else None
+        is_todo = event.tool_name == "todo_list"
+        update = summary(data) if data and is_todo else None
+        edits = edit_paths(event, data) if data and not is_todo else set()
         with self.lock:
             row = self.records.get(key)
             if not row or row.ended is not None or row.turn_id != event.turn_id:
                 return
-            if update is None:
+            if not is_todo:
+                if len(row.edits) + len(edits) <= 128:
+                    row.edits.update(edits)
+            elif update is None:
                 row.pending = None
             elif update[0] > row.revision:
                 row.revision, row.pending = update
@@ -252,6 +283,7 @@ class Ledger:
         reply = event.final_response
         if (
             not event.changed_paths
+            or len(event.changed_paths) > 128
             or not reply
             or len(reply) > 12000
             or PAUSE.search(reply)
@@ -259,12 +291,18 @@ class Ledger:
         ):
             return None
         announced = is_announced_step(reply)
+        # VerifyStop omits turn_id. Demand matching writes from this turn, and
+        # conservatively skip an exact repeat of an already accepted stop event.
+        paths = frozenset(hash(p) for p in event.changed_paths)
+        signature = hash((reply, event.attempt, paths))
         with self.lock:
             row = self.records.get(key)
             if (
                 not row
                 or row.ended is not None
                 or row.platform != event.platform
+                or not paths.issubset(row.edits)
+                or signature in row.previous
                 or row.used != event.attempt
                 or row.used >= row.limit
             ):
@@ -272,4 +310,5 @@ class Ledger:
             if not announced and not (row.pending and DONE.search(reply)):
                 return None
             row.used += 1
+            row.accepted.add(signature)
             return PENDING if row.pending else CHECK

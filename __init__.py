@@ -77,7 +77,7 @@ def start(ctx, event):
 def observed(ctx, event):
     if event.status in {"blocked", "denied", "cancelled"}:
         ledger.stop(ctx.services.profile_home, event.session_id, event.turn_id)
-    elif event.tool_name == "todo_list":
+    elif event.tool_name in {"todo_list", "write_file", "patch"}:
         ledger.observe(key(ctx, event), event)
 
 

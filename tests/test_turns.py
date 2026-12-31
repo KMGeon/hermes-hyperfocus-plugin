@@ -21,8 +21,8 @@ def make_host(plugin, profile="local", limit=1, conflict=False, **session):
     return TestHost(plugin, services=services, plugin_id="hyperfocus")
 
 
-def start(host, tid="turn1", text="자료를 정리하고 검증해 줘", platform="cli", history=0):
-    return host.fire_hook(
+def start(host, tid="turn1", text="자료를 정리하고 검증해 줘", platform="cli", history=0, edited=True):
+    result = host.fire_hook(
         turn.before_start,
         dict(
             SESSION,
@@ -31,6 +31,25 @@ def start(host, tid="turn1", text="자료를 정리하고 검증해 줘", platfo
             user_message=text,
             is_first_turn=not history,
             conversation_history=[{}] * history,
+        ),
+    )
+
+    if edited:
+        write(host, tid)
+    return result
+
+
+def write(host, tid, path="report.md", error=False):
+    host.fire_hook(
+        tool.finished,
+        dict(
+            session_id="demo",
+            turn_id=tid,
+            tool_name="write_file",
+            args={"path": path},
+            result=json.dumps({"bytes_written": 5, "resolved_path": path}),
+            status="error" if error else "ok",
+            tool_call_id="write-" + tid,
         ),
     )
 
@@ -169,7 +188,7 @@ def test_stop(plugin):
 
 def test_long_history_and_mid_turn_without_edits(plugin):
     with make_host(plugin) as host:
-        assert start(host, history=30)[0]["context"]
+        assert start(host, history=30, edited=False)[0]["context"]
         assert request(host, 2) is None
         rewrite = request(host, 6)
         assert "Hyperfocus" in rewrite.request["messages"][0]["content"]
@@ -404,7 +423,7 @@ def test_interrupt_is_scoped_to_route(plugin):
 )
 def test_incomplete_claim_in_non_editing_task(plugin, text):
     with make_host(plugin) as host:
-        start(host)
+        start(host, edited=False)
         todo(host)
         [reply] = host.fire_hook(
             turn.reply_ready,
@@ -430,3 +449,55 @@ def test_reviewed_counts_are_session_scoped(plugin):
         home = host.services.to_services().profile_home
         with TestHost(plugin, services=FakeServices(session_id="other", profile_home=home)) as other:
             assert "1 open" not in other.run_command("hyperfocus", "status")
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "사용자 동의가 필요합니다. 이제 실행할게요.",
+        "결재가 필요합니다. 다음 단계를 하겠습니다.",
+        "I need your go-ahead. I'll try again.",
+        "I need consent. I'll check it.",
+    ],
+)
+def test_waiting_for_consent_above_last_sentence(plugin, answer):
+    with make_host(plugin) as host:
+        start(host)
+        assert not verify(host, answer)
+
+
+def test_late_verify_must_match_current_turn_edit_and_not_be_a_replay(plugin):
+    with make_host(plugin) as host:
+        start(host)
+        assert verify(host)
+        host.fire_hook(turn.end, dict(SESSION, turn_id="turn1"))
+        start(host, "other", edited=False)
+        assert not verify(host)
+        write(host, "turn1")
+        assert not verify(host)
+        write(host, "other", error=True)
+        assert not verify(host)
+        write(host, "other", "different.txt")
+        assert not verify(host)
+        write(host, "other")
+        assert not verify(host)
+        assert verify(host, "I'll run the tests.")
+
+
+def test_patch_confirmation_and_noop(plugin):
+    with make_host(plugin) as host:
+        start(host, edited=False)
+        for noop in (True, False):
+            host.fire_hook(
+                tool.finished,
+                dict(
+                    session_id="demo",
+                    turn_id="turn1",
+                    tool_name="patch",
+                    args={},
+                    status="ok",
+                    tool_call_id=str(noop),
+                    result={"success": True, "no_change": noop, "files_modified": ["report.md"]},
+                ),
+            )
+            assert bool(verify(host)) is not noop
