@@ -1,0 +1,4 @@
+# Git names a default checkout hermes-hyperfocus-plugin. Hermes imports the
+# hyperfocus/ package inside the archive. Keep checking the installed name.
+[lint.pep8-naming]
+extend-ignore-names = ["hermes-hyperfocus-plugin"]
