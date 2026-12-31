@@ -8,8 +8,20 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-APP_PYTHON = "/Applications/Hermes Agent.app/Contents/Resources/agent-payload/venv/bin/python"
-PACKAGE = ("plugin.yaml", "__init__.py", "sections.py", "turns.py", "detector.py", "reminders.py", "policy.py")
+APP_PYTHON = (
+    "/Applications/Hermes Agent.app/Contents/Resources/agent-payload/venv/bin/python"
+)
+PACKAGE = (
+    "plugin.yaml",
+    "__init__.py",
+    "sections.py",
+    "turns.py",
+    "detector.py",
+    "reminders.py",
+    "policy.py",
+    "goals.py",
+    "evidence.py",
+)
 
 # Run in Hermes' interpreter. Render the actual plugin prompt block without starting
 # a model client. A socket operation cannot reach a provider even during discovery.
@@ -108,7 +120,9 @@ def test_hermes_loader_prompt_and_continuation(tmp_path):
     plugin.mkdir(parents=True)
     for name in PACKAGE:
         shutil.copyfile(ROOT / name, plugin / name)
-    (home / "config.yaml").write_text("plugins:\n  enabled: [hyperfocus]\n", encoding="utf-8")
+    (home / "config.yaml").write_text(
+        "plugins:\n  enabled: [hyperfocus]\n", encoding="utf-8"
+    )
 
     result = subprocess.run(
         [str(python), "-I", "-B", "-c", CHECK],

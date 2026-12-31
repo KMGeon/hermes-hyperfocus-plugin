@@ -18,11 +18,14 @@ provides_hooks:
   - agent_loop_stopped
   - on_human_input_request
   - on_human_input_resolved
+  - on_session_delete
   - on_session_end
   - on_session_finalize
   - on_session_reset
   - on_steer_drained
+  - on_tool_start
   - post_approval_response
+  - post_compaction
   - post_llm_call
   - post_tool_call
   - pre_approval_request
@@ -30,3 +33,5 @@ provides_hooks:
   - pre_verify
 provides_middleware:
   - llm_request
+provides_tools:
+  - hyperfocus_check

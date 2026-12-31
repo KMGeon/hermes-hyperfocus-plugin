@@ -9,6 +9,7 @@ import time
 from dataclasses import dataclass, field
 
 from .detector import is_announced_step
+from .evidence import Evidence
 from .policy import Request, message_text
 
 AUTOMATIC = (
@@ -24,7 +25,13 @@ AUTOMATIC = (
     "[System note: The previous turn was interrupted by ",
 )
 EXCLUDED = {"cron", "subagent", "webhook", "msgraph_webhook", "kanban", "heartbeat"}
-OTHER_CONTROLLERS = {"omh", "stall-guard", "proactive-continuity", "auto-goal", "aside-way"}
+OTHER_CONTROLLERS = {
+    "omh",
+    "stall-guard",
+    "proactive-continuity",
+    "auto-goal",
+    "aside-way",
+}
 STOP = re.compile(
     r"^\s*(?:/stop|stop|cancel|pause|do(?:n['’]t| not) (?:continue|proceed)|"
     r"그만|멈춰|중단|취소|진행하지\s*마)(?:해\s*줘|해|하세요|주세요|요)?[\s.!。]*$",
@@ -59,7 +66,9 @@ DONE = re.compile(
 
 
 def claims_completion(reply):
-    return bool(reply and len(reply) <= 12000 and not PAUSE.search(reply) and DONE.search(reply))
+    return bool(
+        reply and len(reply) <= 12000 and not PAUSE.search(reply) and DONE.search(reply)
+    )
 
 
 def eligible(ctx, event):
@@ -93,7 +102,10 @@ def settings(services):
     limit = max(0, min(3, limit)) if type(limit) is int else 0
     reminders = services.settings.get("mid_turn_reminders", True) is True
     try:
-        if any(p.enabled and p.name in OTHER_CONTROLLERS for p in services.inventory().plugins):
+        if any(
+            p.enabled and p.name in OTHER_CONTROLLERS
+            for p in services.inventory().plugins
+        ):
             limit = 0
     except Exception:
         limit = 0
@@ -109,7 +121,13 @@ def parse_result(result):
             result = json.loads(result)
         except (ValueError, RecursionError):
             return None
-    if not isinstance(result, dict) or result.get("error") or "not_saved" in result:
+    if (
+        not isinstance(result, dict)
+        or result.get("error")
+        or "not_saved" in result
+        or result.get("success") is False
+        or result.get("blocked")
+    ):
         return None
     return result
 
@@ -120,8 +138,14 @@ def summary(result):
     if not isinstance(counts, dict):
         return None
     rev = result.get("revision")
-    nums = [counts.get(k) for k in ("pending", "in_progress", "completed", "cancelled", "total")]
-    if any(type(n) is not int or n < 0 for n in [rev, *nums]) or sum(nums[:4]) != nums[4]:
+    nums = [
+        counts.get(k)
+        for k in ("pending", "in_progress", "completed", "cancelled", "total")
+    ]
+    if (
+        any(type(n) is not int or not 0 <= n < 2**63 for n in [rev, *nums])
+        or sum(nums[:4]) != nums[4]
+    ):
         return None
     return rev, nums[0] + nums[1]
 
@@ -135,7 +159,9 @@ def edit_paths(event, result):
         size = result.get("bytes_written")
         if type(size) is not int or size < 0 or result.get("verified") is False:
             return set()
-    paths = result.get("files_modified") or [result.get("resolved_path") or event.args.get("path")]
+    paths = result.get("files_modified") or [
+        result.get("resolved_path") or event.args.get("path")
+    ]
     if not isinstance(paths, list) or len(paths) > 128:
         return set()
     return {hash(p) for p in paths if isinstance(p, str) and p}
@@ -149,6 +175,8 @@ class Record:
     reminders: bool
     route: str
     request: Request
+    task: int | None = None
+    evidence: Evidence = field(default_factory=Evidence)
     shown: int | None = None
     used: int = 0
     revision: int = -1
@@ -160,6 +188,39 @@ class Record:
     edits: set[int] = field(default_factory=set)
     accepted: set[int] = field(default_factory=set)
     previous: set[int] = field(default_factory=set)
+
+    def summary(self):
+        restriction = (
+            "\nExtra checks paused for this request." if self.request.quiet else ""
+        )
+        if not self.pending and self.shown is None:
+            return restriction
+        warning = "Completion unverified. " if self.unverified else ""
+        detail = (
+            f"Last observed task list: {self.pending} open. " if self.pending else ""
+        )
+        if self.shown is not None:
+            detail += (
+                f"Possible mismatch: {self.shown} of {self.request.expected} items. "
+            )
+        return f"\n{warning}{detail}Check scope before continuing." + restriction
+
+    def report(self):
+        lines = [
+            "Hyperfocus observations. These do not prove completion or grant permission."
+        ]
+        if self.request.expected:
+            lines.append(
+                f"Requested items: {self.request.expected}. Confirm each distinct result."
+            )
+        if self.pending is None:
+            lines.append("Task list: unknown.")
+        elif not self.pending:
+            lines.append("Task list: 0 open. Check omissions and cancellations.")
+        if detail := self.summary():
+            lines.append(detail.strip())
+        lines.extend(self.evidence.lines(len(self.edits)))
+        return "\n".join(lines)[:1200]
 
 
 class Ledger:
@@ -179,12 +240,18 @@ class Ledger:
     def start(self, key, event, limit, reminders, route, request):
         with self.lock:
             previous = self.records.get(key)
-            if (key, event.turn_id) in self.retired or (previous and previous.turn_id == event.turn_id):
+            if (key, event.turn_id) in self.retired or (
+                previous and previous.turn_id == event.turn_id
+            ):
                 return False
             # A late pre_verify cannot identify which turn it belongs to.
             if previous and previous.ended is None:
                 limit = 0
-            row = Record(event.turn_id, event.platform, limit, reminders, route, request)
+            row = Record(
+                event.turn_id, event.platform, limit, reminders, route, request
+            )
+            if event.task_id:
+                row.task = hash(event.task_id)
             if previous:
                 row.previous = previous.accepted
                 self._retire(key)
@@ -210,19 +277,32 @@ class Ledger:
             if row and row.turn_id == event.turn_id:
                 row.ended = time.monotonic()
 
+    def _current(self, key):
+        row = self.records.get(key)
+        if row and row.ended is not None and time.monotonic() - row.ended > 1800:
+            self._retire(key)
+            return None
+        return row
+
     def status(self, key):
         with self.lock:
-            row = self.records.get(key)
-            if row and row.ended is not None and time.monotonic() - row.ended > 1800:
-                self._retire(key)
-                return ""
-            if not row or (not row.pending and row.shown is None):
-                return ""
-            warning = "Completion unverified. " if row.unverified else ""
-            detail = f"Last observed task list: {row.pending} open. " if row.pending else ""
-            if row.shown is not None:
-                detail += f"Possible mismatch: {row.shown} of {row.request.expected} items. "
-            return f"\n{warning}{detail}Check scope before continuing."
+            row = self._current(key)
+            return row.summary() if row else ""
+
+    def report(self, key, *, active=False, task_id=None):
+        with self.lock:
+            row = self._current(key)
+            if (
+                not row
+                or active
+                and (
+                    row.ended is not None
+                    or row.task is not None
+                    and row.task != hash(task_id)
+                )
+            ):
+                return "No request observed in this scope."
+            return row.report()
 
     def check_reply(self, key, event):
         claimed = claims_completion(event.assistant_response)
@@ -232,22 +312,49 @@ class Ledger:
                 row.shown = row.request.gap(event.assistant_response)
                 row.unverified = bool(row.pending and claimed) or row.shown is not None
 
+    def begin(self, key, event):
+        if event.tool_call_id and event.turn_id:
+            with self.lock:
+                row = self.records.get(key)
+                if row and row.turn_id == event.turn_id and row.ended is None:
+                    row.evidence.begin(event)
+
     def observe(self, key, event):
         if not event.tool_call_id or not event.turn_id:
             return
-        data = parse_result(event.result) if event.status == "ok" and not event.error_type else None
+        data = (
+            parse_result(event.result)
+            if event.status == "ok" and not event.error_type
+            else None
+        )
+        if event.tool_name == "terminal" and event.status == "error":
+            failed = parse_result(event.result)
+            if (
+                failed
+                and type(failed.get("exit_code")) is int
+                and failed["exit_code"] != 0
+            ):
+                data = failed
         is_todo = event.tool_name == "todo_list"
         update = summary(data) if data and is_todo else None
-        edits = edit_paths(event, data) if data and not is_todo else set()
+        edits = (
+            edit_paths(event, data)
+            if data and event.tool_name in {"write_file", "patch"}
+            else set()
+        )
         with self.lock:
             row = self.records.get(key)
             if not row or row.ended is not None or row.turn_id != event.turn_id:
                 return
+            row.evidence.observe(event, data, row.edits)
             if not is_todo:
                 if len(row.edits) + len(edits) <= 128:
                     row.edits.update(edits)
+                else:
+                    row.evidence.incomplete = True
             elif update is None:
                 row.pending = None
+                row.evidence.incomplete = True
             elif update[0] > row.revision:
                 row.revision, row.pending = update
 
@@ -304,7 +411,8 @@ class Ledger:
             ):
                 return None
             if not announced and not (
-                DONE.search(reply) and (row.pending or row.request.gap(reply) is not None)
+                DONE.search(reply)
+                and (row.pending or row.request.gap(reply) is not None)
             ):
                 return None
             row.used += 1

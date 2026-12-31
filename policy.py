@@ -35,7 +35,7 @@ _LIMIT = re.compile(
     r"안[ ]*(?:해도|돌려도)|여기서[ ]*끝|"
     r"(?:까지만|여기까지|거기까지|그만해|멈춰|멈추|중단해|종료해|종료하|끝내|끝내줘)|"
     r"(?:설명|검토|분석|조사|리뷰|초안|수정|패치|저장|작성|변경|고치기)만[ ]*(?:해|하|부탁|$)|"
-    r"\b(?:do not|don't|dont|must not|never|skip|avoid|refrain from|without)\b|"
+    r"\b(?:do not|don't|dont|must not|never|skip|avoid|refrain from|without)\b(?!-\w)|"
     r"\bno (?:more |extra |further |additional |other |follow[- ]?up |automated )*"
     r"(?:tests?|pytest|checks?|verification|validation|execution|running|runs?|actions?|"
     r"edits?|changes?|tools?|follow[- ]?ups?|continuation|next steps?)\b|"

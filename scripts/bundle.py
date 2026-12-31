@@ -14,6 +14,8 @@ FILES = (
     "detector.py",
     "turns.py",
     "policy.py",
+    "goals.py",
+    "evidence.py",
     "reminders.py",
     "README.md",
 )

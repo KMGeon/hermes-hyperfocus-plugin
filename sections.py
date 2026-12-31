@@ -12,6 +12,7 @@ BASE = """### Follow through
 
 ### Check before reporting
 - Match each requested item to its evidence. A search hit is not a checked source. Reconcile counts, units and totals. Distinguish a draft, a saved file and delivery. Check the actual result after the last change within the user's limits. List any unverified items.
+- For complex work with uncertain progress, use hyperfocus_check if available to review observations. Follow explicit limits, including requests to skip checks or stop after an edit.
 - If any safe, in-scope work remains, do it now. Report verified results, what remains unverified and any [blocked] item with its reason. Keep simple answers short."""
 
 SCHEDULED = """### Scheduled run

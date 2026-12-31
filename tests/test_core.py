@@ -23,7 +23,7 @@ def test_prompt(plugin, platform):
         assert "[blocked]" in text
         assert "approval" in text
         assert len(text) < (3700 if platform == "cron" else 2400)
-        assert not plugin.tools
+        assert [t.name for t in plugin.tools] == ["hyperfocus_check"]
 
 
 def test_switch(plugin):

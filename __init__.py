@@ -1,9 +1,20 @@
 """Hyperfocus for Hermes. No installation, model calls or file access at import."""
 
-from hermes_sdk import Plugin, approval, middleware, session, tool, turn
+from hermes_sdk import (
+    Plugin,
+    Services,
+    ToolCall,
+    approval,
+    middleware,
+    session,
+    tool,
+    turn,
+)
 from hermes_sdk import input as human_input
 from hermes_sdk.hooks import AddContext, ContinueTurn
 
+from .evidence import OBSERVE
+from .goals import draft
 from .policy import assess
 from .reminders import with_reminder
 from .sections import enabled, render_prompt
@@ -18,18 +29,44 @@ def key(ctx, event):
     return ctx.services.profile_home, event.session_id
 
 
+def _available(services: Services) -> bool:
+    return enabled(services) is True
+
+
+@plugin.tool(
+    available=_available, summary="Check observed progress on the current request"
+)
+def hyperfocus_check(call: ToolCall) -> str:
+    """Read partial evidence for this request before finishing complex work. Grants no permission."""
+    if not _available(call.services):
+        return "Hyperfocus off or unavailable."
+    if not call.session_id or call.interrupted:
+        return "No request observed in this scope."
+    return ledger.report(key(call, call), active=True, task_id=call.task_id)
+
+
 @plugin.command(
     "hyperfocus",
     "Check or switch Hyperfocus for this profile",
-    args_hint="[status|on|off]",
+    args_hint="[status|on|off|report|goal <request>]",
     busy_policy="dispatch",
 )
 def command(ctx, raw_args):
+    verb, _, text = raw_args.lstrip(" ").partition(" ")
+    if verb.lower() == "goal":
+        return draft(text)
     action = raw_args.strip().lower() or "status"
+    if action == "report":
+        if not _available(ctx.services):
+            return "Hyperfocus off or unavailable."
+        return ledger.report(key(ctx, ctx))
     if action not in {"on", "off", "status"}:
-        return "Usage: /hyperfocus [status|on|off]"
+        return "Usage: /hyperfocus [status|on|off|report|goal <request>]"
     if action != "status":
-        if ctx.platform not in {"cli", "tui", "local", "gui", "desktop"} or ctx.session.origin:
+        if (
+            ctx.platform not in {"cli", "tui", "local", "gui", "desktop"}
+            or ctx.session.origin
+        ):
             return "Only a local Hermes client can change this profile's Hyperfocus setting."
         try:
             ctx.services.state.set("enabled", action == "on")
@@ -70,18 +107,30 @@ def start(ctx, event):
         request = assess(event.user_message)
         if request.quiet:
             limit, reminders = 0, False
-        fresh = ledger.start(key(ctx, event), event, limit, reminders, ctx.session.key, request)
-        if fresh and reminders and (request.expected or len(event.conversation_history) >= 24):
+        fresh = ledger.start(
+            key(ctx, event), event, limit, reminders, ctx.session.key, request
+        )
+        if (
+            fresh
+            and reminders
+            and (request.expected or len(event.conversation_history) >= 24)
+        ):
             return AddContext(CHECK + request.hint())
     except Exception:
         ledger.stop(profile, event.session_id)
+
+
+@plugin.on(tool.started)
+def started(ctx, event):
+    if event.tool_name in OBSERVE:
+        ledger.begin(key(ctx, event), event)
 
 
 @plugin.on(tool.finished)
 def observed(ctx, event):
     if event.status in {"blocked", "denied", "cancelled"}:
         ledger.stop(ctx.services.profile_home, event.session_id, event.turn_id)
-    elif event.tool_name in {"todo_list", "write_file", "patch"}:
+    elif event.tool_name in OBSERVE:
         ledger.observe(key(ctx, event), event)
 
 
@@ -89,7 +138,9 @@ def observed(ctx, event):
 def checkpoint(ctx, event):
     # Use a fixed, trusted instruction only. No synthetic user messages or tool edits.
     try:
-        if ctx.session.fork_origin or ctx.session.in_delegated_child(include_subprocesses=True):
+        if ctx.session.fork_origin or ctx.session.in_delegated_child(
+            include_subprocesses=True
+        ):
             return
         note = ledger.note(key(ctx, event), event)
         if note:
@@ -113,6 +164,7 @@ def verify(ctx, event):
 @plugin.on(human_input.requested)
 @plugin.on(human_input.resolved)
 @plugin.on(turn.steer_drained)
+@plugin.on(session.compacted)
 @plugin.on(session.close)
 @plugin.on(session.reset)
 def stop(ctx, event):
@@ -122,6 +174,13 @@ def stop(ctx, event):
         getattr(event, "turn_id", None),
         getattr(event, "session_key", None),
     )
+
+
+@plugin.on(session.deleted)
+def deleted(ctx, event):
+    for sid in [event.session_id, *(event.deleted_ids or [])]:
+        if sid:
+            ledger.stop(ctx.services.profile_home, sid)
 
 
 @plugin.on(turn.interrupted)

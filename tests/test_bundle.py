@@ -19,6 +19,8 @@ def test_package_is_reproducible_and_complete(tmp_path):
             "detector.py",
             "turns.py",
             "policy.py",
+            "goals.py",
+            "evidence.py",
             "reminders.py",
             "sections.py",
             "README.md",
