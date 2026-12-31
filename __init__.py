@@ -4,6 +4,7 @@ from hermes_sdk import Plugin, approval, middleware, session, tool, turn
 from hermes_sdk import input as human_input
 from hermes_sdk.hooks import AddContext, ContinueTurn
 
+from .policy import assess
 from .reminders import with_reminder
 from .sections import enabled, render_prompt
 from .turns import CHECK, Ledger, eligible, settings
@@ -66,9 +67,12 @@ def start(ctx, event):
             ledger.stop(profile, event.session_id)
             return
         limit, reminders = settings(ctx.services)
-        fresh = ledger.start(key(ctx, event), event, limit, reminders, ctx.session.key)
-        if fresh and reminders and len(event.conversation_history) >= 24:
-            return AddContext(CHECK)
+        request = assess(event.user_message)
+        if request.quiet:
+            limit, reminders = 0, False
+        fresh = ledger.start(key(ctx, event), event, limit, reminders, ctx.session.key, request)
+        if fresh and reminders and (request.expected or len(event.conversation_history) >= 24):
+            return AddContext(CHECK + request.hint())
     except Exception:
         ledger.stop(profile, event.session_id)
 

@@ -9,6 +9,7 @@ import time
 from dataclasses import dataclass, field
 
 from .detector import is_announced_step
+from .policy import Request, message_text
 
 AUTOMATIC = (
     "[Continuing toward your standing goal",
@@ -78,18 +79,7 @@ def eligible(ctx, event):
         or s.chat_type in {"group", "channel"}
     ):
         return False
-    message = event.user_message
-    if isinstance(message, list):
-        message = "\n".join(
-            part if isinstance(part, str) else part["text"]
-            for part in message
-            if isinstance(part, str)
-            or (
-                isinstance(part, dict)
-                and part.get("type") == "text"
-                and isinstance(part.get("text"), str)
-            )
-        )
+    message = message_text(event.user_message)
     return (
         isinstance(message, str)
         and bool(message.strip())
@@ -158,6 +148,8 @@ class Record:
     limit: int
     reminders: bool
     route: str
+    request: Request
+    shown: int | None = None
     used: int = 0
     revision: int = -1
     pending: int | None = None
@@ -184,7 +176,7 @@ class Ledger:
         if len(self.retired) > 512:
             self.retired.pop(next(iter(self.retired)))
 
-    def start(self, key, event, limit, reminders, route):
+    def start(self, key, event, limit, reminders, route, request):
         with self.lock:
             previous = self.records.get(key)
             if (key, event.turn_id) in self.retired or (previous and previous.turn_id == event.turn_id):
@@ -192,7 +184,7 @@ class Ledger:
             # A late pre_verify cannot identify which turn it belongs to.
             if previous and previous.ended is None:
                 limit = 0
-            row = Record(event.turn_id, event.platform, limit, reminders, route)
+            row = Record(event.turn_id, event.platform, limit, reminders, route, request)
             if previous:
                 row.previous = previous.accepted
                 self._retire(key)
@@ -224,17 +216,21 @@ class Ledger:
             if row and row.ended is not None and time.monotonic() - row.ended > 1800:
                 self._retire(key)
                 return ""
-            if not row or not row.pending:
+            if not row or (not row.pending and row.shown is None):
                 return ""
             warning = "Completion unverified. " if row.unverified else ""
-            return f"\n{warning}Last observed task list: {row.pending} open. Check scope before continuing."
+            detail = f"Last observed task list: {row.pending} open. " if row.pending else ""
+            if row.shown is not None:
+                detail += f"Possible mismatch: {row.shown} of {row.request.expected} items. "
+            return f"\n{warning}{detail}Check scope before continuing."
 
     def check_reply(self, key, event):
         claimed = claims_completion(event.assistant_response)
         with self.lock:
             row = self.records.get(key)
             if row and row.turn_id == event.turn_id and row.ended is None:
-                row.unverified = bool(row.pending and claimed)
+                row.shown = row.request.gap(event.assistant_response)
+                row.unverified = bool(row.pending and claimed) or row.shown is not None
 
     def observe(self, key, event):
         if not event.tool_call_id or not event.turn_id:
@@ -277,7 +273,7 @@ class Ledger:
                 return None
             row.last_call = count
             row.notices += 1
-            return PENDING if row.pending else CHECK
+            return (PENDING if row.pending else CHECK) + row.request.hint()
 
     def followup(self, key, event):
         reply = event.final_response
@@ -307,8 +303,10 @@ class Ledger:
                 or row.used >= row.limit
             ):
                 return None
-            if not announced and not (row.pending and DONE.search(reply)):
+            if not announced and not (
+                DONE.search(reply) and (row.pending or row.request.gap(reply) is not None)
+            ):
                 return None
             row.used += 1
             row.accepted.add(signature)
-            return PENDING if row.pending else CHECK
+            return (PENDING if row.pending else CHECK) + row.request.hint()

@@ -13,6 +13,7 @@ FILES = (
     "sections.py",
     "detector.py",
     "turns.py",
+    "policy.py",
     "reminders.py",
     "README.md",
 )

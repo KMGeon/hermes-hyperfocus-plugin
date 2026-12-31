@@ -1,0 +1,178 @@
+"""Bounded request hints. Persist only flags, a number and a known unit."""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+from dataclasses import dataclass
+
+
+def message_text(message):
+    if isinstance(message, str):
+        return message if len(message) <= 16000 else ""
+    if not isinstance(message, list) or len(message) > 128:
+        return ""
+    parts = []
+    size = 0
+    for part in message:
+        if isinstance(part, dict) and part.get("type") in {"text", "input_text"}:
+            part = part.get("text")
+        if isinstance(part, str):
+            size += len(part)
+            if size > 16000:
+                return ""
+            parts.append(part)
+    return "\n".join(parts)
+
+
+# A restriction can be a second sentence or a fragment of the editing request.
+# Silence unsolicited checkpoints too: an approval or a constraint belongs to
+# the user, never to the assistant's subsequent description of its intentions.
+_LIMIT = re.compile(
+    r"(?:하지|돌리지|시키지|보지|넘기지|넘어가지|보내지|열지|지)[ ]*"
+    r"(?:마|말[고아도자]|않아도|말라)|금지|생략|건너뛰|필요[ ]*없|"
+    r"(?:확인|실행|추가|테스트|시험|검증|검사|후속[ ]*작업)[은는을를]?[ ]*없[이음]|"
+    r"안[ ]*(?:해도|돌려도)|여기서[ ]*끝|"
+    r"(?:까지만|여기까지|거기까지|그만해|멈춰|멈추|중단해|종료해|종료하|끝내|끝내줘)|"
+    r"(?:설명|검토|분석|조사|리뷰|초안|수정|패치|저장|작성|변경|고치기)만[ ]*(?:해|하|부탁|$)|"
+    r"\b(?:do not|don't|dont|must not|never|skip|avoid|refrain from|without)\b|"
+    r"\bno (?:more |extra |further |additional |other |follow[- ]?up |automated )*"
+    r"(?:tests?|pytest|checks?|verification|validation|execution|running|runs?|actions?|"
+    r"edits?|changes?|tools?|follow[- ]?ups?|continuation|next steps?)\b|"
+    r"\b(?:stop|pause|finish|end) (?:right )?(?:here|there|now|after|immediately)\b|"
+    r"\b(?:then|and) (?:stop|pause|wait|finish|end)\b|"
+    r"\b(?:edit|patch|explain|review|analysis|read|draft|write|fix|change|typo)[- ]only\b|"
+    r"\b(?:only|just) (?:explain|review|write|edit|patch|change|fix)\b"
+)
+# An explicit local check can coexist with a restriction on publication.
+_REMOTE_ONLY = re.compile(
+    r"\b(?:do not|don't|never) (?:deploy|publish|push|merge)\b|"
+    r"(?:배포|게시|푸시|병합)(?:는|은)?[ ]*하지[ ]*(?:말고|마)"
+)
+_CHECK_REQUEST = re.compile(
+    r"\b(?:run (?:the )?tests?|test it|verify it|run pytest)\b|"
+    r"(?:검증|검사|테스트)(?:를)?[ ]*(?:돌려|실행|해|하)"
+)
+_QUOTED = re.compile(r"[\x60\"“”‘’「」]|(?:^|\n)\s*>|(?:^|\s)'[^'\n]+'")
+_INTENT = re.compile(
+    r"비교|조사|찾아|찾고|추천|정리|뽑아|알려|나열|제시|선정|골라|작성|보여|"
+    r"\b(?:compare|research|find|give|suggest|recommend|list|choose|select|provide|identify|write|show)\b"
+)
+_AMBIGUOUS = re.compile(
+    r"번역|요약|한[ ]*개로|하나로|(?:이상|이하|정도|최소|최대|각각|부터|대략)|"
+    r"\b(?:translate|summari[sz]e|about|around|roughly|each|at least|at most|up to|between)\b|"
+    r"\d[ ]*(?:[-~–—/]|to\b|or\b|또는|혹은)[ ]*\d|\b(?:or|to) (?:two|three|four|five|six)\b"
+)
+_KO = "한 두 세 네 다섯 여섯 일곱 여덟 아홉 열".split()
+_EN = "one two three four five six seven eight nine ten".split()
+_NUMBERS = {s: n for group in (_KO, _EN) for n, s in enumerate(group, 1)}
+_NUM = r"[1-9][0-9]?|" + "|".join(_NUMBERS)
+_QUANTITY = re.compile(rf"(?<![\w.,])(?:{_NUM})(?=\s|[가-힣]|$)")
+_COUNT = re.compile(
+    rf"(?<![\w.,])(?P<n>{_NUM})[ ]*"
+    r"(?P<u>개사|군데|곳|가지|항목|개|건|명|권|편|장|줄|문장|단계|"
+    r"(?:hotels?|flights?|places?|companies|vendors?|products?|sources?|options?|items?|examples?|"
+    r"ideas?|alternatives?|articles?|papers?|recommendations?|steps?|entries|reasons?|sites?)\b)"
+)
+_FRACTION = re.compile(r"(?<![\w.])([0-9]{1,2})\s+(?:out of|of)\s+([0-9]{1,2})\b")
+_TOTAL = re.compile(
+    r"\b(?:found|compared|identified|reviewed|checked|listed|selected|visited|provided|only|here are)\s*$"
+)
+_KO_TOTAL = re.compile(
+    r"(?:을|를|만|까지)?[ ]*(?:확인|찾|비교|조사|정리|추천|선정|검토|나열|작성|소개|준비|분석|입니|입니다|이에요)"
+)
+_LIST = re.compile(r"^(?:[-*+] |[0-9]{1,2}[.)] )\S", re.M)
+
+
+def _normal(text):
+    return (
+        unicodedata.normalize("NFKC", text)
+        .casefold()
+        .replace("’", "'")
+        .replace("\u200b", "")
+    )
+
+
+def _number(value):
+    return _NUMBERS.get(value) if not value.isdigit() else int(value)
+
+
+def _unit(value):
+    return value.rstrip("s") if value not in {"companies", "entries"} else value
+
+
+@dataclass(frozen=True)
+class Request:
+    quiet: bool = False
+    expected: int = 0
+    unit: str = ""
+
+    def hint(self):
+        if not self.expected:
+            return ""
+        return (
+            f" The request appears to ask for {self.expected} items. Match each to a distinct "
+            "result and its evidence. Identify gaps or blockers. Do not count tool calls as items."
+        )
+
+    def gap(self, reply):
+        """Only report a possible mismatch. A match never proves completion."""
+        if not self.expected or not isinstance(reply, str) or len(reply) > 12000:
+            return None
+        text = _normal(reply)
+        if _QUOTED.search(text) or re.search(
+            r"이전|지난|당시|예전|나머지|\b(?:previously|earlier|another|the rest|one more)\b",
+            text,
+        ):
+            return None
+        counts = list(_COUNT.finditer(text))
+        if len(counts) == 1:
+            m = counts[0]
+            if _unit(m["u"]) != self.unit:
+                return None
+            fraction = _FRACTION.search(text)
+            if (
+                fraction
+                and fraction.end() == m.end("n")
+                and int(fraction[2]) == self.expected
+            ):
+                shown = int(fraction[1])
+            elif _TOTAL.search(
+                text[max(0, m.start() - 36) : m.start()]
+            ) or _KO_TOTAL.match(text, m.end()):
+                shown = _number(m["n"])
+            else:
+                return None
+        elif len(counts) == 2 and all(_unit(m["u"]) == self.unit for m in counts):
+            a, b = counts
+            if _number(a["n"]) != self.expected or text[
+                a.end() : b.start()
+            ].strip() not in {"중", "중에서"}:
+                return None
+            shown = _number(b["n"])
+        elif not counts:
+            lines = [s for s in text.splitlines() if s.strip()]
+            if not lines or not all(_LIST.match(s) for s in lines):
+                return None
+            shown = len(lines)
+        else:
+            return None
+        return shown if shown < self.expected else None
+
+
+def assess(message) -> Request:
+    text = _normal(message_text(message))
+    if not text or len(text) > 16000:
+        return Request(quiet=True)
+    flat = " ".join(text.split())
+    check = _REMOTE_ONLY.sub("", flat) if _CHECK_REQUEST.search(flat) else flat
+    if _LIMIT.search(check):
+        return Request(quiet=True)
+    if not _INTENT.search(flat) or _AMBIGUOUS.search(flat) or _QUOTED.search(text):
+        return Request()
+    matches = list(_COUNT.finditer(flat))
+    if len(matches) != 1 or len(_QUANTITY.findall(flat)) > 1:
+        return Request()
+    m = matches[0]
+    n = _number(m["n"])
+    return Request(expected=n, unit=_unit(m["u"])) if n >= 2 else Request()

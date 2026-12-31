@@ -9,7 +9,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 APP_PYTHON = "/Applications/Hermes Agent.app/Contents/Resources/agent-payload/venv/bin/python"
-PACKAGE = ("plugin.yaml", "__init__.py", "sections.py", "turns.py", "detector.py", "reminders.py")
+PACKAGE = ("plugin.yaml", "__init__.py", "sections.py", "turns.py", "detector.py", "reminders.py", "policy.py")
 
 # Run in Hermes' interpreter. Render the actual plugin prompt block without starting
 # a model client. A socket operation cannot reach a provider even during discovery.
