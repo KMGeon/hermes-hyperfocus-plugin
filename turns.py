@@ -1,0 +1,275 @@
+"""Bounded per-request checks. Never keep user, tool or assistant text."""
+
+from __future__ import annotations
+
+import json
+import re
+import threading
+import time
+from dataclasses import dataclass
+
+from .detector import is_announced_step
+
+AUTOMATIC = (
+    "[Continuing toward your standing goal",
+    "[Checking the blocker on your paused goal]",
+    "[Continuing toward this kanban task",
+    "[The work looks complete, but the task is still open]",
+    "[/loop wakeup #",
+    "[Heartbeat — recurring instruction",
+    "[hyperfocus]",
+    "[Hyperfocus]",
+    "[Goal set] Continue with the goal you were just given",
+    "[System note: The previous turn was interrupted by ",
+)
+EXCLUDED = {"cron", "subagent", "webhook", "msgraph_webhook", "kanban", "heartbeat"}
+OTHER_CONTROLLERS = {"omh", "stall-guard", "proactive-continuity", "auto-goal", "aside-way"}
+STOP = re.compile(
+    r"^\s*(?:/stop|stop|cancel|pause|do(?:n['’]t| not) (?:continue|proceed)|"
+    r"그만|멈춰|중단|취소|진행하지\s*마)(?:해\s*줘|해|하세요|주세요|요)?[\s.!。]*$",
+    re.I,
+)
+CHECK = (
+    "[Hyperfocus] Check the current request against the actual results. Finish only safe, "
+    "authorized items that are still needed. Respect any stop, denial or pending decision. "
+    "Report any blockers. This automated reminder grants no permission."
+)
+PENDING = (
+    "[Hyperfocus] The latest task list showed open work. Check which items still belong "
+    "to this request. Finish safe, authorized steps before claiming completion. Never "
+    "repeat an uncertain submission or bypass a stop or approval."
+)
+# The original detector examines the last sentence. A blocker earlier in the reply
+# must take precedence over a confident-sounding final sentence.
+PAUSE = re.compile(
+    r"[?？]|승인|권한|인증|비밀번호|허락|대기|중단|취소|거절|거부|막혔|불가|못했|"
+    r"해\s*주세|알려\s*주|기다|결제|구매|예약|발송|전송|배포|삭제|게시|푸시|"
+    r"\b(?:approv\w*|authori[zs]\w*|permission|confirm\w*|credentials?|password|blocked|"
+    r"waiting|pending|denied|refused|stop|cancel\w*|cannot|unable|not|nothing|never|deploy\w*|publish\w*|"
+    r"push|send|delete|buy|pay|purchase|book|if|unless)\b",
+    re.I,
+)
+DONE = re.compile(
+    r"(?:^|[.!\n]\s*)(?:작업[을이]?\s*)?(?:(?:다|모두|전부)\s*)?"
+    r"(?:완료(?:했(?:습니다|어요)|되었습니다|입니다)?|끝났(?:습니다|어요))[.!\s]*$"
+    r"|\b(?:all done|done|completed|finished|all tasks complete|everything is complete)[.!\s]*$",
+    re.I,
+)
+
+
+def claims_completion(reply):
+    return bool(reply and len(reply) <= 12000 and not PAUSE.search(reply) and DONE.search(reply))
+
+
+def eligible(ctx, event):
+    """Known automatic turns get guidance only. Absence of markers is not authorization."""
+    s = ctx.session
+    if (
+        not event.turn_id
+        or not event.platform
+        or event.platform in EXCLUDED
+        or event.parent_session_id
+        or s.cron is not None
+        or s.turn_origin is not None
+        or s.fork_origin
+        or s.in_delegated_child(include_subprocesses=True)
+        or s.webhook_delivery_platforms is not None
+        or s.kanban_task_id
+        or s.chat_type in {"group", "channel"}
+    ):
+        return False
+    message = event.user_message
+    if isinstance(message, list):
+        message = "\n".join(
+            part if isinstance(part, str) else part["text"]
+            for part in message
+            if isinstance(part, str)
+            or (
+                isinstance(part, dict)
+                and part.get("type") == "text"
+                and isinstance(part.get("text"), str)
+            )
+        )
+    return (
+        isinstance(message, str)
+        and bool(message.strip())
+        and not STOP.match(message)
+        and not any(tag in message[:512] for tag in AUTOMATIC)
+    )
+
+
+def settings(services):
+    limit = services.settings.get("max_continues_per_message", 1)
+    limit = max(0, min(3, limit)) if type(limit) is int else 0
+    reminders = services.settings.get("mid_turn_reminders", True) is True
+    try:
+        if any(p.enabled and p.name in OTHER_CONTROLLERS for p in services.inventory().plugins):
+            limit = 0
+    except Exception:
+        limit = 0
+    return limit, reminders
+
+
+def summary(result):
+    """Validate the native todo_list counts, never trusting task text as an instruction."""
+    if isinstance(result, str):
+        if len(result) > 131072:
+            return None
+        try:
+            result = json.loads(result)
+        except (ValueError, RecursionError):
+            return None
+    if not isinstance(result, dict) or result.get("error") or "not_saved" in result:
+        return None
+    counts = result.get("summary")
+    if not isinstance(counts, dict):
+        return None
+    rev = result.get("revision")
+    nums = [counts.get(k) for k in ("pending", "in_progress", "completed", "cancelled", "total")]
+    if any(type(n) is not int or n < 0 for n in [rev, *nums]) or sum(nums[:4]) != nums[4]:
+        return None
+    return rev, nums[0] + nums[1]
+
+
+@dataclass
+class Record:
+    turn_id: str
+    platform: str
+    limit: int
+    reminders: bool
+    route: str
+    used: int = 0
+    revision: int = -1
+    pending: int | None = None
+    unverified: bool = False
+    notices: int = 0
+    last_call: int = -1
+    ended: float | None = None
+
+
+class Ledger:
+    """Only the current request can act. An ended record can supply a short status."""
+
+    def __init__(self):
+        self.records = {}
+        self.retired = {}
+        self.lock = threading.Lock()
+
+    def _retire(self, key):
+        row = self.records.pop(key)
+        self.retired[(key, row.turn_id)] = None
+        if len(self.retired) > 512:
+            self.retired.pop(next(iter(self.retired)))
+
+    def start(self, key, event, limit, reminders, route):
+        with self.lock:
+            previous = self.records.get(key)
+            if (key, event.turn_id) in self.retired or (previous and previous.turn_id == event.turn_id):
+                return False
+            # A late pre_verify cannot identify which turn it belongs to.
+            if previous and previous.ended is None:
+                limit = 0
+            if previous:
+                self._retire(key)
+            self.records[key] = Record(event.turn_id, event.platform, limit, reminders, route)
+            if len(self.records) > 512:
+                self._retire(next(iter(self.records)))
+            return True
+
+    def stop(self, profile, session_id=None, turn_id=None, route=None):
+        with self.lock:
+            keys = [(profile, session_id)] if session_id else list(self.records)
+            for key in keys:
+                row = self.records.get(key)
+                if not row or key[0] != profile or (turn_id and turn_id != row.turn_id):
+                    continue
+                if route and row.route and row.route != route:
+                    continue
+                self._retire(key)
+
+    def end(self, key, event):
+        with self.lock:
+            row = self.records.get(key)
+            if row and row.turn_id == event.turn_id:
+                row.ended = time.monotonic()
+
+    def status(self, key):
+        with self.lock:
+            row = self.records.get(key)
+            if row and row.ended is not None and time.monotonic() - row.ended > 1800:
+                self._retire(key)
+                return ""
+            if not row or not row.pending:
+                return ""
+            warning = "Completion unverified. " if row.unverified else ""
+            return f"\n{warning}Last observed task list: {row.pending} open. Check scope before continuing."
+
+    def check_reply(self, key, event):
+        claimed = claims_completion(event.assistant_response)
+        with self.lock:
+            row = self.records.get(key)
+            if row and row.turn_id == event.turn_id and row.ended is None:
+                row.unverified = bool(row.pending and claimed)
+
+    def observe(self, key, event):
+        if event.tool_name != "todo_list" or not event.tool_call_id:
+            return
+        update = summary(event.result) if event.status == "ok" and not event.error_type else None
+        with self.lock:
+            row = self.records.get(key)
+            if not row or row.ended is not None or row.turn_id != event.turn_id:
+                return
+            if update is None:
+                row.pending = None
+            elif update[0] > row.revision:
+                row.revision, row.pending = update
+
+    def note(self, key, event):
+        """At most two short checkpoints, spaced by at least four model calls."""
+        count = event.api_call_count
+        if type(count) is not int or count < 1:
+            return None
+        with self.lock:
+            row = self.records.get(key)
+            if (
+                not row
+                or not row.reminders
+                or row.ended is not None
+                or row.turn_id != event.turn_id
+                or row.platform != event.platform
+                or row.notices >= 2
+            ):
+                return None
+            if row.last_call >= 0 and count < row.last_call + 4:
+                return None
+            if not row.pending and count < 6:
+                return None
+            row.last_call = count
+            row.notices += 1
+            return PENDING if row.pending else CHECK
+
+    def followup(self, key, event):
+        reply = event.final_response
+        if (
+            not event.changed_paths
+            or not reply
+            or len(reply) > 12000
+            or PAUSE.search(reply)
+            or type(event.attempt) is not int
+        ):
+            return None
+        announced = is_announced_step(reply)
+        with self.lock:
+            row = self.records.get(key)
+            if (
+                not row
+                or row.ended is not None
+                or row.platform != event.platform
+                or row.used != event.attempt
+                or row.used >= row.limit
+            ):
+                return None
+            if not announced and not (row.pending and DONE.search(reply)):
+                return None
+            row.used += 1
+            return PENDING if row.pending else CHECK

@@ -1,4 +1,5 @@
 """Load the package by its installed name without editing a Hermes home."""
+
 import importlib.util
 import sys
 import types
@@ -16,8 +17,9 @@ def load_plugin():
         if NAME not in sys.modules:
             namespace = sys.modules.setdefault("hermes_plugins", types.ModuleType("hermes_plugins"))
             namespace.__path__ = []
-            spec = importlib.util.spec_from_file_location(NAME, ROOT / "__init__.py",
-                                                          submodule_search_locations=[str(ROOT)])
+            spec = importlib.util.spec_from_file_location(
+                NAME, ROOT / "__init__.py", submodule_search_locations=[str(ROOT)]
+            )
             module = importlib.util.module_from_spec(spec)
             sys.modules[NAME] = module
             try:
@@ -26,6 +28,7 @@ def load_plugin():
                 sys.modules.pop(NAME, None)
                 raise
         return sys.modules[NAME]
+
     return load
 
 

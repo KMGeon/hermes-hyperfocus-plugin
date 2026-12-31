@@ -1,4 +1,5 @@
 """Run against the actual Hermes SDK with disposable profile state."""
+
 import pytest
 from hermes_sdk.surface import PromptSession, SystemPromptSection
 from hermes_sdk.testing import FakeServices, TestHost
@@ -10,7 +11,9 @@ def section(plugin, services, platform="cli"):
     return prompt.content(PromptSession(platform=platform), services=services.to_services())
 
 
-@pytest.mark.parametrize("platform", ["cli", "tui", "local", "telegram", "subagent", "webhook", "cron", ""])
+@pytest.mark.parametrize(
+    "platform", ["cli", "tui", "local", "telegram", "subagent", "webhook", "cron", ""]
+)
 def test_prompt(plugin, platform):
     with TestHost(plugin) as host:
         text = section(plugin, host.services, platform)
@@ -38,7 +41,7 @@ def test_switch(plugin):
 
 @pytest.mark.parametrize("value", [False, None, 1, "false", {}])
 def test_disabled_or_malformed_state(plugin, value):
-    with TestHost(plugin, services=FakeServices(state={"enabled":value})) as host:
+    with TestHost(plugin, services=FakeServices(state={"enabled": value})) as host:
         assert not section(plugin, host.services)
 
 
@@ -51,6 +54,7 @@ def test_remote_cannot_change_profile(plugin):
 def test_read_error_stays_quiet(plugin, monkeypatch):
     def fail(*args):
         raise RuntimeError("secret-placeholder")
+
     with TestHost(plugin) as host:
         monkeypatch.setattr(host.services.state, "get", fail)
         assert not section(plugin, host.services)

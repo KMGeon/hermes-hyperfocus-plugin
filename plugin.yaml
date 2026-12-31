@@ -10,3 +10,23 @@ config_schema:
     type: int
     default: 1
     description: "Same-turn follow-ups after a file edit, 0 to 3. Zero disables follow-ups."
+  mid_turn_reminders:
+    type: bool
+    default: true
+    description: "Include brief checkpoints in supported requests during long or unfinished work."
+provides_hooks:
+  - agent_loop_stopped
+  - on_human_input_request
+  - on_human_input_resolved
+  - on_session_end
+  - on_session_finalize
+  - on_session_reset
+  - on_steer_drained
+  - post_approval_response
+  - post_llm_call
+  - post_tool_call
+  - pre_approval_request
+  - pre_llm_call
+  - pre_verify
+provides_middleware:
+  - llm_request
