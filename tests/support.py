@@ -48,15 +48,15 @@ def start(
 def write(host, tid, path="report.md", error=False):
     host.fire_hook(
         tool.finished,
-        dict(
-            session_id="demo",
-            turn_id=tid,
-            tool_name="write_file",
-            args={"path": path},
-            result=json.dumps({"bytes_written": 5, "resolved_path": path}),
-            status="error" if error else "ok",
-            tool_call_id="write-" + tid,
-        ),
+        {
+            "session_id": "demo",
+            "turn_id": tid,
+            "tool_name": "write_file",
+            "args": {"path": path},
+            "result": json.dumps({"bytes_written": 5, "resolved_path": path}),
+            "status": "error" if error else "ok",
+            "tool_call_id": "write-" + tid,
+        },
     )
 
 
@@ -75,21 +75,25 @@ def verify(host, text=TEXT, attempt=0, files=("report.md",)):
 
 
 def todo(host, pending=1, revision=1, tid="turn1", **extra):
-    summary = dict(
-        pending=pending, in_progress=0, cancelled=0, completed=1, total=pending + 1
-    )
+    summary = {
+        "pending": pending,
+        "in_progress": 0,
+        "cancelled": 0,
+        "completed": 1,
+        "total": pending + 1,
+    }
     data = dict(revision=revision, summary=summary, **extra)
     host.fire_hook(
         tool.finished,
-        dict(
-            session_id="demo",
-            turn_id=tid,
-            tool_name="todo_list",
-            args={},
-            result=json.dumps(data),
-            tool_call_id=f"call-{revision}",
-            status="ok",
-        ),
+        {
+            "session_id": "demo",
+            "turn_id": tid,
+            "tool_name": "todo_list",
+            "args": {},
+            "result": json.dumps(data),
+            "tool_call_id": f"call-{revision}",
+            "status": "ok",
+        },
     )
 
 

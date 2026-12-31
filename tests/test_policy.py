@@ -44,6 +44,18 @@ def finish(host, text, tid="turn1"):
         "Save the draft. No further checks.",
         "Change it without running tests.",
         "Please skip all validation and just finish.",
+        "Fix the typo. Do not deploy or run tests.",
+        "Edit the file, don't deploy or run pytest.",
+        "Edit a file, do not deploy, run tests or publish.",
+        "Fix this, I will run the tests myself.",
+        "Just save it and do nothing else.",
+        "Fix the typo. No further responses.",
+        "Fix the typo. No more replies.",
+        "고쳐 줘. 테스트는 하지 말 것.",
+        "고치고 테스트는 내가 할게",
+        "테스트는 빼 줘",
+        "수정 후 확인은 건너 뛰어 줘.",
+        "보고서 번역만 해줘.",
         "Stop here please.",
         [
             {"type": "text", "text": "수정해줘"},
@@ -69,6 +81,9 @@ def test_user_limits_survive_model_promise(plugin, text):
         "Fix the stop button and run the tests.",
         "Run tests. Do not deploy.",
         "배포하지 말고 테스트해줘",
+        "Do not deploy. Run tests.",
+        "Run pytest but don't push.",
+        "배포는 하지 말고 검증해줘",
     ],
 )
 def test_explicit_safe_check_not_muted(plugin, text):
@@ -127,6 +142,11 @@ def test_count_gap_without_todo_or_edit(plugin, ask, reply):
         ("패치 1.3 버전을 설명해줘", "2가지입니다."),
         ("세 곳을 찾아줘", "```\n두 곳을 확인했습니다\n```"),
         ("Find 3 hotels", "Hotels are listed in section 2."),
+        ("최근 3개월 매출을 정리해 줘", "차트 두 개를 작성했습니다. 완료했습니다."),
+        ("3개 예시를 찾아 줘", "『두 개를 확인했습니다.』 완료했습니다."),
+        ("예시 3개를 정리해 줘", "두 개월을 조사했습니다. 완료했습니다."),
+        ("『3가지 이름을 알려줘』", "두 가지를 찾았습니다."),
+        ("3건물의 자료를 정리해줘", "두 건을 조사했습니다. 완료했습니다."),
     ],
 )
 def test_do_not_subtract_unrelated_numbers(plugin, ask, reply):

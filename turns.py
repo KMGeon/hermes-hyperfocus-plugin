@@ -35,7 +35,7 @@ OTHER_CONTROLLERS = {
 STOP = re.compile(
     r"^\s*(?:/stop|stop|cancel|pause|do(?:n['’]t| not) (?:continue|proceed)|"
     r"그만|멈춰|중단|취소|진행하지\s*마)(?:해\s*줘|해|하세요|주세요|요)?[\s.!。]*$",
-    re.I,
+    re.IGNORECASE,
 )
 CHECK = (
     "[Hyperfocus] Check the current request against the actual results. Finish only safe, "
@@ -50,18 +50,18 @@ PENDING = (
 # The original detector examines the last sentence. A blocker earlier in the reply
 # must take precedence over a confident-sounding final sentence.
 PAUSE = re.compile(
-    r"[?？]|승인|동의|결재|권한|인증|비밀번호|허락|대기|중단|취소|거절|거부|막혔|불가|못했|"
+    r"(?:^|\n)[ \t]*(?:>|~~~|\x60{3})|[?？]|승인|동의|결재|권한|인증|비밀번호|허락|대기|중단|취소|거절|거부|막혔|불가|못했|"
     r"해\s*주세|알려\s*주|기다|결제|구매|예약|발송|전송|배포|삭제|게시|푸시|"
     r"\b(?:approv\w*|authori[zs]\w*|permission|confirm\w*|credentials?|password|blocked|"
     r"waiting|pending|denied|refused|stop|cancel\w*|cannot|unable|not|nothing|never|deploy\w*|publish\w*|"
     r"consent|go[- ]ahead|sign[- ]off|push|send|delete|buy|pay|purchase|book|if|unless)\b",
-    re.I,
+    re.IGNORECASE,
 )
 DONE = re.compile(
     r"(?:^|[.!\n]\s*)(?:작업[을이]?\s*)?(?:(?:다|모두|전부)\s*)?"
     r"(?:완료(?:했(?:습니다|어요)|되었습니다|입니다)?|끝났(?:습니다|어요))[.!\s]*$"
     r"|\b(?:all done|done|completed|finished|all tasks complete|everything is complete)[.!\s]*$",
-    re.I,
+    re.IGNORECASE,
 )
 
 
@@ -107,7 +107,7 @@ def settings(services):
             for p in services.inventory().plugins
         ):
             limit = 0
-    except Exception:
+    except Exception:  # noqa: BLE001 - never continue if the host cannot list plugins
         limit = 0
     return limit, reminders
 
@@ -233,11 +233,19 @@ class Ledger:
         self.retired = {}
         self.lock = threading.Lock()
 
-    def _retire(self, key):
+    def _retire(self, key, *, superseded=False):
         row = self.records.pop(key)
-        self.retired[(key, row.turn_id)] = None
+        # Forget the observations immediately. A superseded owner can still
+        # send a tool invocation or pre_verify with no turn_id until turn.end.
+        self.retired[(key, row.turn_id)] = superseded and row.ended is None
         if len(self.retired) > 512:
-            self.retired.pop(next(iter(self.retired)))
+            ended = (owner for owner, live in self.retired.items() if not live)
+            self.retired.pop(next(ended, next(iter(self.retired))))
+
+    def _overlap(self, key):
+        return any(
+            live and session == key for (session, _), live in self.retired.items()
+        )
 
     def start(self, key, event, limit, reminders, route, request):
         with self.lock:
@@ -246,8 +254,9 @@ class Ledger:
                 previous and previous.turn_id == event.turn_id
             ):
                 return False
-            # A late pre_verify cannot identify which turn it belongs to.
-            if previous and previous.ended is None:
+            if previous:
+                self._retire(key, superseded=True)
+            if self._overlap(key):
                 limit = 0
             row = Record(
                 event.turn_id, event.platform, limit, reminders, route, request
@@ -256,7 +265,6 @@ class Ledger:
                 row.task = hash(event.task_id)
             if previous:
                 row.previous = previous.accepted
-                self._retire(key)
             self.records[key] = row
             if len(self.records) > 512:
                 self._retire(next(iter(self.records)))
@@ -275,6 +283,9 @@ class Ledger:
 
     def end(self, key, event):
         with self.lock:
+            owner = (key, event.turn_id)
+            if owner in self.retired:
+                self.retired[owner] = False
             row = self.records.get(key)
             if row and row.turn_id == event.turn_id:
                 row.ended = time.monotonic()
@@ -284,7 +295,8 @@ class Ledger:
         if row and row.ended is not None and time.monotonic() - row.ended > 1800:
             self._retire(key)
             return None
-        return row
+        # The CLI can use the same task_id for concurrent turns.
+        return None if row and self._overlap(key) else row
 
     def status(self, key):
         with self.lock:

@@ -26,7 +26,7 @@ def enabled(services) -> bool | None:
     try:
         value = services.state.get("enabled", True)
         return value if type(value) is bool else None
-    except Exception:
+    except Exception:  # noqa: BLE001 - any storage backend failure must disable assistance
         return None
 
 

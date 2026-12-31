@@ -30,30 +30,35 @@ def message_text(message):
 # the user, never to the assistant's subsequent description of its intentions.
 _LIMIT = re.compile(
     r"(?:하지|돌리지|시키지|보지|넘기지|넘어가지|보내지|열지|지)[ ]*"
-    r"(?:마|말[고아도자]|않아도|말라)|금지|생략|건너뛰|필요[ ]*없|"
+    r"(?:마|말[고아도자]|않아도|말라|말 *것)|금지|생략|건너 *뛰|필요 *없|"
+    r"(?:테스트|검사|실행|확인|검증|체크)[은는을를]? *(?:빼|제외|내가|제가|직접 할)|"
     r"(?:확인|실행|추가|테스트|시험|검증|검사|후속[ ]*작업)[은는을를]?[ ]*없[이음]|"
     r"안[ ]*(?:해도|돌려도)|여기서[ ]*끝|"
     r"(?:까지만|여기까지|거기까지|그만해|멈춰|멈추|중단해|종료해|종료하|끝내|끝내줘)|"
-    r"(?:설명|검토|분석|조사|리뷰|초안|수정|패치|저장|작성|변경|고치기)만[ ]*(?:해|하|부탁|$)|"
+    r"(?:설명|검토|분석|조사|번역|리뷰|초안|수정|패치|저장|작성|변경|고치기)만 *(?:해|하|부탁|$)|"
+    r"\b(?:nothing else|no need to|i(?:'ll| will) (?:run|check|test|verify))\b|"
     r"\b(?:do not|don't|dont|must not|never|skip|avoid|refrain from|without)\b(?!-\w)|"
     r"\bno (?:more |extra |further |additional |other |follow[- ]?up |automated )*"
     r"(?:tests?|pytest|checks?|verification|validation|execution|running|runs?|actions?|"
-    r"edits?|changes?|tools?|follow[- ]?ups?|continuation|next steps?)\b|"
+    r"edits?|changes?|tools?|responses?|repl(?:y|ies)|messages?|follow[- ]?ups?|continuation|next steps?)\b|"
     r"\b(?:stop|pause|finish|end) (?:right )?(?:here|there|now|after|immediately)\b|"
     r"\b(?:then|and) (?:stop|pause|wait|finish|end)\b|"
     r"\b(?:edit|patch|explain|review|analysis|read|draft|write|fix|change|typo)[- ]only\b|"
     r"\b(?:only|just) (?:explain|review|write|edit|patch|change|fix)\b"
 )
-# An explicit local check can coexist with a restriction on publication.
+# Omit an independent prohibition on publishing only when its boundary is
+# clear. In "don't deploy or run tests" the negation covers both verbs.
 _REMOTE_ONLY = re.compile(
-    r"\b(?:do not|don't|never) (?:deploy|publish|push|merge)\b|"
+    r"\b(?:do not|don't|never) (?:deploy|publish|push|merge)(?=\s*(?:$|[.!?]))|"
     r"(?:배포|게시|푸시|병합)(?:는|은)?[ ]*하지[ ]*(?:말고|마)"
 )
 _CHECK_REQUEST = re.compile(
     r"\b(?:run (?:the )?tests?|test it|verify it|run pytest)\b|"
     r"(?:검증|검사|테스트)(?:를)?[ ]*(?:돌려|실행|해|하)"
 )
-_QUOTED = re.compile(r"[\x60\"“”‘’「」]|(?:^|\n)\s*>|(?:^|\s)'[^'\n]+'")
+_QUOTED = re.compile(
+    r"[\x60\"“”‘’「」『』《》〈〉]|~~~|(?:^|\n)[ \t]*>|(?:^|\s)'[^'\n]+'"
+)
 _INTENT = re.compile(
     r"비교|조사|찾아|찾고|추천|정리|뽑아|알려|나열|제시|선정|골라|작성|보여|"
     r"\b(?:compare|research|find|give|suggest|recommend|list|choose|select|provide|identify|write|show)\b"
@@ -63,14 +68,15 @@ _AMBIGUOUS = re.compile(
     r"\b(?:translate|summari[sz]e|about|around|roughly|each|at least|at most|up to|between)\b|"
     r"\d[ ]*(?:[-~–—/]|to\b|or\b|또는|혹은)[ ]*\d|\b(?:or|to) (?:two|three|four|five|six)\b"
 )
-_KO = "한 두 세 네 다섯 여섯 일곱 여덟 아홉 열".split()
-_EN = "one two three four five six seven eight nine ten".split()
+_KO = ["한", "두", "세", "네", "다섯", "여섯", "일곱", "여덟", "아홉", "열"]
+_EN = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"]
 _NUMBERS = {s: n for group in (_KO, _EN) for n, s in enumerate(group, 1)}
 _NUM = r"[1-9][0-9]?|" + "|".join(_NUMBERS)
 _QUANTITY = re.compile(rf"(?<![\w.,])(?:{_NUM})(?=\s|[가-힣]|$)")
 _COUNT = re.compile(
     rf"(?<![\w.,])(?P<n>{_NUM})[ ]*"
-    r"(?P<u>개사|군데|곳|가지|항목|개|건|명|권|편|장|줄|문장|단계|"
+    r"(?P<u>(?:개사|군데|곳|가지|항목|개|건|명|권|편|장|줄|문장|단계)"
+    r"(?=$|\W|[을를은는의에와과가이만도씩]|중|부터|까지|입니다|이에요|으로)|"
     r"(?:hotels?|flights?|places?|companies|vendors?|products?|sources?|options?|items?|examples?|"
     r"ideas?|alternatives?|articles?|papers?|recommendations?|steps?|entries|reasons?|sites?)\b)"
 )
@@ -81,7 +87,7 @@ _TOTAL = re.compile(
 _KO_TOTAL = re.compile(
     r"(?:을|를|만|까지)?[ ]*(?:확인|찾|비교|조사|정리|추천|선정|검토|나열|작성|소개|준비|분석|입니|입니다|이에요)"
 )
-_LIST = re.compile(r"^(?:[-*+] |[0-9]{1,2}[.)] )\S", re.M)
+_LIST = re.compile(r"^(?:[-*+] |[0-9]{1,2}[.)] )\S", re.MULTILINE)
 
 # Only add static checks for a direct request. Captured text, filenames and
 # quoted instructions must never be copied into a later system message.

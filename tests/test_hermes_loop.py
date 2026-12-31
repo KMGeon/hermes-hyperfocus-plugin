@@ -71,6 +71,7 @@ for name, request, off, expected in (
     ("allowed", "테스트가 필요한 새 파일을 작성하고 검사해 줘.", False, 1),
     ("limited", "새 파일을 작성한 뒤 어떤 추가 확인도 하지 말고 바로 종료해.", False, 0),
     ("english", "Write this new file and stop. Do not run tests.", False, 0),
+    ("joined", "Write a file. Do not deploy or run tests.", False, 0),
     ("off", "파일을 작성하고 검사해 줘.", True, 0),
 ):
     target = Path.cwd() / (name + ".txt")

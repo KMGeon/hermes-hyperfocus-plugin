@@ -88,6 +88,12 @@ def _text(value):
     return isinstance(value, str) and bool(value[:131072].strip())
 
 
+def _call_id(event):
+    # Providers may reuse tool_call_id on the next API request. Keep the
+    # identity only, with no request body or command line.
+    return hash((event.api_request_id, event.tool_call_id, event.tool_name))
+
+
 @dataclass
 class Evidence:
     searches: bool = False
@@ -97,6 +103,7 @@ class Evidence:
     version: int = 0
     running: dict[int, tuple[int, str]] = field(default_factory=dict)
     reading: set[int] = field(default_factory=set)
+    seen: set[int] = field(default_factory=set)
     checks: dict[str, int] = field(default_factory=dict)
     full: set[int] = field(default_factory=set)
     partial: set[int] = field(default_factory=set)
@@ -110,6 +117,18 @@ class Evidence:
         self.partial.clear()
 
     def begin(self, event):
+        if event.tool_name in {"read_file", "terminal"}:
+            token = _call_id(event)
+            if token in self.seen or len(self.seen) >= 512:
+                # Two starts with the same identity make both results
+                # ambiguous. Never replace a pending call with a fresh one.
+                self.incomplete = True
+                self.running.pop(token, None)
+                self.reading.discard(token)
+                if event.tool_name == "terminal":
+                    self.invalidate()
+                return
+            self.seen.add(token)
         if event.tool_name == "terminal":
             label = check_name(event.args)
             if not label:
@@ -120,12 +139,12 @@ class Evidence:
             if (self.version, label) not in self.running.values():
                 self.checks.pop(label, None)
             if len(self.running) < 32:
-                self.running[hash(event.tool_call_id)] = (self.version, label)
+                self.running[token] = (self.version, label)
             else:
                 self.incomplete = True
         elif event.tool_name == "read_file":
             if len(self.reading) < 32:
-                self.reading.add(hash(event.tool_call_id))
+                self.reading.add(token)
             else:
                 self.incomplete = True
         elif event.tool_name == "browser_exec":
@@ -143,19 +162,22 @@ class Evidence:
         if name in {"delegate_task", "execute_code", "write_file", "patch"}:
             self.invalidate()
         if name == "terminal":
-            began = self.running.pop(hash(event.tool_call_id), None)
+            began = self.running.pop(_call_id(event), None)
             self.terminal = _exit(data) if data else None
             label = check_name(event.args)
             if not label:
                 self.invalidate()
-            elif began == (self.version, label) and edits:
+            elif began != (self.version, label):
+                self.terminal = None
+                self.incomplete = True
+            elif edits:
                 if self.terminal is None:
                     self.incomplete = True
                 elif not self.checks.get(label):
                     self.checks[label] = self.terminal
             return
         if name == "read_file":
-            token = hash(event.tool_call_id)
+            token = _call_id(event)
             if token in self.reading:
                 self.reading.remove(token)
                 if data:
@@ -205,6 +227,7 @@ class Evidence:
         lines = data.get("total_lines")
         if (
             data.get("truncated") is False
+            and data.get("truncated_lines", False) is False
             and type(lines) is int
             and lines >= 0
             and len(content.splitlines()) == lines

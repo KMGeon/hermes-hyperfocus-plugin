@@ -55,6 +55,7 @@ def run_host(tmp, script, *args):
             "PATH": os.defpath,
         },
         stdin=subprocess.DEVNULL,
+        check=False,  # Report the bounded stderr tail on failure below.
         capture_output=True,
         encoding="utf-8",
         timeout=100,

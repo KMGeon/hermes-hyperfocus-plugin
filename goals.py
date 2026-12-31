@@ -6,10 +6,14 @@ import unicodedata
 _SECRET = re.compile(
     r"password|passphrase|passwd|private[ _-]?key|(?:api|secret|access|client)[ _-]?(?:key|secret)"
     r"|\b(?:bearer|authorization|cookie|credential|token|secret|auth|pwd)\s*[:= ]\s*\S"
-    r"|(?:token|secret|password|비밀(?:번호|키)?|토큰|인증키)\s*[:=]"
+    # Also recognize quoted JSON keys, URL parameters and Korean labels
+    # with a particle in place of the usual colon or equals separator.
+    r"""|(?:token|secret|session[ _-]?id|cookie|auth|credential|signature|\bkey)["']?\s*[:=]"""
+    r"|비밀[ _-]?(?:번호|키)|비번|(?:api|인증|접근)[ _-]?키"
+    r"""|(?:비밀|암호|토큰|인증번호)(?:은|는|이|가|값)?(?:["']?\s*[:=]|\s+\S)"""
     r"|(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|AKIA)[a-z0-9_-]{5,}"
     r"|eyJ[\w-]+\.[\w-]+\.|[a-z0-9_+/=-]{36,}",
-    re.I,
+    re.IGNORECASE,
 )
 _BLANK = (
     "목표가 시작되지 않았습니다. 비밀값, 파일 참조, 특수 문자가 없는 짧은 한 줄만 입력하세요.\n"

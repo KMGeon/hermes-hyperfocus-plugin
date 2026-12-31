@@ -139,10 +139,10 @@ _ENGLISH_CONDITIONS = (
     # Approval, confirmation or permission that is still to come, in any wording.
     r"approv\w*",
     r"(?:once|when|after|until|if)\s+(?:confirmed|cleared|authori[sz]ed|signed\s+off|agreed)\b",
-    r"(?:once|when|after|until|as\s+soon\s+as)\s+(?:it|that|this|everything)"
-    r"(?:'s|\s+is|\s+gets|\s+has\s+been)\s+(?:confirmed|cleared|reviewed|signed\s+off|agreed)\b",
-    r"(?:after|upon|pending|awaiting|subject\s+to)\s+(?:\w+\s+)?"
-    r"(?:confirmation|permission|consent|sign-?off)\b",
+    (r"(?:once|when|after|until|as\s+soon\s+as)\s+(?:it|that|this|everything)"
+    r"(?:'s|\s+is|\s+gets|\s+has\s+been)\s+(?:confirmed|cleared|reviewed|signed\s+off|agreed)\b"),
+    (r"(?:after|upon|pending|awaiting|subject\s+to)\s+(?:\w+\s+)?"
+    r"(?:confirmation|permission|consent|sign-?off)\b"),
     r"(?:pending|awaiting|await|upon)\s+your\b",
     r"your\s+(?:confirmation|permission|consent|sign-?off|say-so|blessing|ok|okay)\b",
     r"(?:your|the|a)\s+(?:go-ahead|go\s+ahead|green\s+light)\b",
@@ -252,8 +252,8 @@ _KOREAN_CONDITIONS = (
     r"(?:사용자|고객|요청자|담당자|관리자|님)[가-힣]{0,2}\s*(?:최종\s*)?확인",
     # 확인 후 with nothing named to check reads as the user's confirmation. With an object in front
     # (로그 확인 후) it is the agent's own check and is left to step 8.
-    r"(?:^|[,;]\s*|(?:먼저|우선|일단|그럼|그러면|다시|최종|한\s*번)\s+)"
-    r"확인\s*(?:뒤|후|이후)(?:에는?|엔)?(?![가-힣])",
+    (r"(?:^|[,;]\s*|(?:먼저|우선|일단|그럼|그러면|다시|최종|한\s*번)\s+)"
+    r"확인\s*(?:뒤|후|이후)(?:에는?|엔)?(?![가-힣])"),
     # An answer or a decision that is still to come: 답변 후, 회신을 받고, 답을 들은 뒤, 응답을 받으면.
     r"(?:답변|답장|회신|결정)(?:을|이)?\s*(?:뒤|후|이후)(?![가-힣])",
     r"(?:답변|답장|회신|(?<![가-힣])답)(?:을|이)?\s*(?:받|듣|들으|들은|오면)",

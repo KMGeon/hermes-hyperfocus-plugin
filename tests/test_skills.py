@@ -111,6 +111,7 @@ def test_bad_package_fails_before_replacing_archive(tmp_path, change):
         target.symlink_to(external, target_is_directory=external.is_dir())
     proc = subprocess.run(
         [sys.executable, "-B", str(scripts / "bundle.py"), str(tmp_path)],
+        check=False,  # Packaging must fail without replacing the old archive.
         capture_output=True,
     )
     assert proc.returncode != 0 and b"Expected a regular file" in proc.stderr

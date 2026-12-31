@@ -73,7 +73,7 @@ def command(ctx, raw_args):
             ctx.services.state.set("enabled", action == "on")
             if action == "off":
                 ledger.stop(ctx.services.profile_home)
-        except Exception:
+        except Exception:  # noqa: BLE001 - storage errors may contain private state
             return "hyperfocus: unable to save the profile setting."
     value = enabled(ctx.services)
     if value is None:
@@ -85,7 +85,7 @@ def command(ctx, raw_args):
             limit, reminders = settings(ctx.services)
             detail = f"\nFile-edit follow-ups: {limit}. Checkpoints: {'on' if reminders else 'off'}."
             detail += ledger.status(key(ctx, ctx))
-        except Exception:
+        except Exception:  # noqa: BLE001 - preserve the switch when inventory is unavailable
             detail = "\nCurrent limits unavailable."
     return (
         f"hyperfocus: {status} (current profile){detail}\n"
@@ -121,7 +121,7 @@ def start(ctx, event):
             )
         ):
             return AddContext(CHECK + request.hint())
-    except Exception:
+    except Exception:  # noqa: BLE001 - invalidate assistance on any setup failure
         ledger.stop(profile, event.session_id)
 
 
@@ -152,7 +152,7 @@ def checkpoint(ctx, event):
             updated = with_reminder(event.request, event.api_mode, note)
             if updated:
                 return middleware.ReplaceRequest(updated)
-    except Exception:
+    except Exception:  # noqa: BLE001 - leave unknown provider requests untouched
         return None
 
 

@@ -33,7 +33,7 @@ def bundle(directory: Path) -> Path:
         if not path.is_file() or path.resolve() != path:
             raise ValueError(f"Expected a regular file: {name}")
         files[name] = path.read_bytes()
-    version = re.search(rb'^version: "(\d+\.\d+\.\d+)"$', files["plugin.yaml"], re.M)
+    version = re.search(rb'^version: "(\d+\.\d+\.\d+)"$', files["plugin.yaml"], re.MULTILINE)
     if not version:
         raise ValueError("Missing release version in plugin.yaml")
     directory.mkdir(parents=True, exist_ok=True)

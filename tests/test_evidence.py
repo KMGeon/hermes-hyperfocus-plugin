@@ -1,6 +1,7 @@
 """Reports are scoped observations. Tool output never becomes an instruction."""
 
 import json
+from itertools import count
 
 import pytest
 from hermes_sdk import session, tool, turn
@@ -11,44 +12,54 @@ from .test_policy import finish
 
 TOOL = "hyperfocus_check"
 PRIVATE = "NEVER-RENDER-THIS"
+CALLS = count()
 
 
 def report(host):
     return host.run_command("hyperfocus", "report")
 
 
-def emit(host, name, data, args=None, cid="one", tid="turn1", status="ok"):
+def emit(host, name, data, args=None, cid="one", tid="turn1", status="ok", api=None):
     host.fire_hook(
         tool.finished,
-        dict(
-            session_id="demo",
-            turn_id=tid,
-            tool_name=name,
-            tool_call_id=cid,
-            args=args or {},
-            result=json.dumps(data),
-            status=status,
-        ),
+        {
+            "session_id": "demo",
+            "turn_id": tid,
+            "api_request_id": api,
+            "tool_name": name,
+            "tool_call_id": cid,
+            "args": args or {},
+            "result": json.dumps(data),
+            "status": status,
+        },
     )
 
 
-def began(host, name, args, cid="one"):
+def began(host, name, args, cid="one", api=None):
     host.fire_hook(
         tool.started,
-        dict(
-            session_id="demo",
-            turn_id="turn1",
-            tool_name=name,
-            tool_call_id=cid,
-            args=args,
-        ),
+        {
+            "session_id": "demo",
+            "turn_id": "turn1",
+            "api_request_id": api,
+            "tool_name": name,
+            "tool_call_id": cid,
+            "args": args,
+        },
     )
 
 
 def terminal(host, command, code, **kwargs):
     args = {"command": command, **kwargs}
-    began(host, "terminal", args)
-    emit(host, "terminal", {"output": PRIVATE, "exit_code": code, "error": None}, args)
+    cid = f"check-{next(CALLS)}"
+    began(host, "terminal", args, cid)
+    emit(
+        host,
+        "terminal",
+        {"output": PRIVATE, "exit_code": code, "error": None},
+        args,
+        cid,
+    )
 
 
 def test_general_check_is_read_only_and_active_only(plugin):
@@ -111,11 +122,13 @@ def test_readback_must_match_path_and_follow_last_edit(plugin):
         began(host, "read_file", {"path": "different"})
         emit(host, "read_file", file, {"path": "different"})
         assert "Read back: 0" in report(host)
-        began(host, "read_file", {"path": PRIVATE})
-        emit(host, "read_file", dict(file, truncated=True), {"path": PRIVATE})
+        began(host, "read_file", {"path": PRIVATE}, "partial")
+        emit(
+            host, "read_file", dict(file, truncated=True), {"path": PRIVATE}, "partial"
+        )
         assert "Partial: 1" in report(host) and "Read back: 0" in report(host)
-        began(host, "read_file", {"path": PRIVATE})
-        emit(host, "read_file", file, {"path": PRIVATE})
+        began(host, "read_file", {"path": PRIVATE}, "full")
+        emit(host, "read_file", file, {"path": PRIVATE}, "full")
         assert "Read back: 1" in report(host) and PRIVATE not in report(host)
         write(host, "turn1", path=PRIVATE)
         assert "Read back: 0" in report(host)
@@ -125,13 +138,65 @@ def test_late_read_is_not_a_readback_of_the_new_contents(plugin):
     with make_host(plugin) as host:
         start(host)
         args = {"path": "report.md"}
-        content = dict(content="1|old", total_lines=1, truncated=False)
+        content = {"content": "1|old", "total_lines": 1, "truncated": False}
         began(host, "read_file", args, "before")
         write(host, "turn1")
         emit(host, "read_file", content, args, "before")
         assert "Read back: 0. Partial: 0" in report(host)
         emit(host, "read_file", content, args, "no-start")
         assert "Read back: 0. Partial: 0" in report(host)
+
+
+def test_clipped_line_is_only_a_partial_read(plugin):
+    with make_host(plugin) as host:
+        start(host)
+        args = {"path": "report.md"}
+        began(host, "read_file", args)
+        emit(
+            host,
+            "read_file",
+            {
+                "content": "1|clipped",
+                "total_lines": 1,
+                "truncated": False,
+                "truncated_lines": True,
+            },
+            args,
+        )
+        assert "Read back: 0. Partial: 1" in report(host)
+
+
+@pytest.mark.parametrize("api", [None, "new"])
+def test_reused_call_id_cannot_certify_a_new_version(plugin, api):
+    with make_host(plugin) as host:
+        start(host)
+        args = {"command": "pytest"}
+        old = "old" if api else None
+        began(host, "terminal", args, "reused", api=old)
+        write(host, "turn1")
+        began(host, "terminal", args, "reused", api=api)
+        emit(host, "terminal", {"exit_code": 0}, args, "reused", api=old)
+        assert "pytest exit 0" not in report(host)
+        emit(host, "terminal", {"exit_code": 1}, args, "reused", api=api)
+        if api:
+            assert "pytest exit 1" in report(host)
+        else:
+            assert "incomplete" in report(host)
+            assert "Checks after edits: unconfirmed" in report(host)
+
+
+def test_reused_read_id_cannot_confirm_the_new_version(plugin):
+    with make_host(plugin) as host:
+        start(host)
+        args = {"path": "report.md"}
+        began(host, "read_file", args, api="old")
+        write(host, "turn1")
+        began(host, "read_file", args, api="new")
+        file = {"content": "1|old", "total_lines": 1, "truncated": False}
+        emit(host, "read_file", file, args, api="old")
+        assert "Read back: 0" in report(host)
+        emit(host, "read_file", dict(file, content="1|new"), args, api="new")
+        assert "Read back: 1" in report(host)
 
 
 def test_earlier_parallel_success_cannot_hide_a_different_failure(plugin):
@@ -220,8 +285,9 @@ def test_ignore_unstarted_and_bad_events(plugin):
             {"exit_code": 0, "truncated": True},
             {"exit_code": 0, "error": "partial"},
         ):
-            began(host, "terminal", args)
-            emit(host, "terminal", result, args)
+            cid = f"case-{next(CALLS)}"
+            began(host, "terminal", args, cid)
+            emit(host, "terminal", result, args, cid)
             assert "pytest exit 0" not in report(host)
         emit(host, "browser_exec", {"success": True, "exit_code": 0, "output": PRIVATE})
         assert "Browser exit 0" in report(host) and PRIVATE not in report(host)
@@ -259,10 +325,10 @@ def test_unrelated_profile_or_task_never_sees_report(plugin):
 @pytest.mark.parametrize(
     ("event", "data"),
     [
-        (session.compacted, dict(session_id="new", old_session_id="demo")),
+        (session.compacted, {"session_id": "new", "old_session_id": "demo"}),
         (
             session.deleted,
-            dict(session_id="another", reason="archived", deleted_ids=["demo"]),
+            {"session_id": "another", "reason": "archived", "deleted_ids": ["demo"]},
         ),
     ],
 )
@@ -313,7 +379,7 @@ def test_failed_read_cannot_promote_a_previous_write(plugin):
         emit(
             host,
             "write_file",
-            dict(success=False, bytes_written=100, resolved_path="report.md"),
+            {"success": False, "bytes_written": 100, "resolved_path": "report.md"},
         )
         assert "Files changed:" not in report(host)
         assert not verify(host)
@@ -322,9 +388,9 @@ def test_failed_read_cannot_promote_a_previous_write(plugin):
 def test_incomplete_data_never_reaches_tool_as_success(plugin):
     with make_host(plugin) as host:
         start(host, edited=False)
-        emit(host, "web_extract", dict(success=False, results=[dict(content=PRIVATE)]))
+        emit(host, "web_extract", {"success": False, "results": [{"content": PRIVATE}]})
         assert "Page text received" not in report(host)
-        emit(host, "todo_list", dict(revision=1, summary=dict(total=1, pending=5)))
+        emit(host, "todo_list", {"revision": 1, "summary": {"total": 1, "pending": 5}})
         assert "Task list: unknown" in report(host)
         assert "incomplete" in report(host)
 

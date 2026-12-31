@@ -18,7 +18,8 @@ def test_exact_budget_and_new_turn(plugin):
 
 
 @pytest.mark.parametrize(
-    "limit,expected", [(0, 0), (1, 1), (2, 2), (3, 3), (10, 3), (-1, 0), (True, 0), ("3", 0)]
+    "limit,expected",
+    [(0, 0), (1, 1), (2, 2), (3, 3), (10, 3), (-1, 0), (True, 0), ("3", 0)],
 )
 def test_limit(plugin, limit, expected):
     with make_host(plugin, limit=limit) as host:
@@ -37,12 +38,12 @@ def test_no_automatic_followup(plugin, platform):
 @pytest.mark.parametrize(
     "facts",
     [
-        dict(turn_origin="delegation_result"),
-        dict(delegated_child=True),
-        dict(fork_origin="background_review"),
-        dict(kanban_task_id="job"),
-        dict(webhook_delivery_platforms=()),
-        dict(conflict=True),
+        {"turn_origin": "delegation_result"},
+        {"delegated_child": True},
+        {"fork_origin": "background_review"},
+        {"kanban_task_id": "job"},
+        {"webhook_delivery_platforms": ()},
+        {"conflict": True},
     ],
 )
 def test_noninteractive_and_conflict(plugin, facts):
@@ -86,7 +87,8 @@ def test_stop(plugin):
     with make_host(plugin) as host:
         start(host)
         host.fire_hook(
-            approval.requested, dict(SESSION, turn_id="turn1", surface="cli", command="check")
+            approval.requested,
+            dict(SESSION, turn_id="turn1", surface="cli", command="check"),
         )
         assert not verify(host)
         assert request(host, 6) is None
@@ -122,7 +124,7 @@ def test_todo_catches_false_completion_and_non_edit_status(plugin):
         assert "1 open" not in host.run_command("hyperfocus", "status")
 
 
-@pytest.mark.parametrize("bad", [dict(not_saved={"count": 1}), dict(tid="stale")])
+@pytest.mark.parametrize("bad", [{"not_saved": {"count": 1}}, {"tid": "stale"}])
 def test_incomplete_or_unrelated_summary(plugin, bad):
     with make_host(plugin) as host:
         start(host)
@@ -165,9 +167,71 @@ def test_overlapping_turns_never_borrow_another_turns_budget(plugin):
         assert verify(host)
 
 
+def test_superseded_turn_cannot_read_same_task_or_consume_third_budget(plugin):
+    with make_host(plugin) as host:
+
+        def overlapping(tid):
+            host.fire_hook(
+                turn.before_start,
+                dict(
+                    SESSION,
+                    turn_id=tid,
+                    task_id="demo",
+                    user_message="edit",
+                    is_first_turn=True,
+                    conversation_history=[],
+                ),
+            )
+            write(host, tid)
+            todo(host, tid=tid)
+
+        overlapping("a")
+        overlapping("b")
+        assert "1 open" not in host.call_tool("hyperfocus_check", task_id="demo")
+        assert "1 open" not in host.run_command("hyperfocus", "report")
+        assert "1 open" not in host.run_command("hyperfocus", "status")
+        host.fire_hook(turn.end, dict(SESSION, turn_id="b"))
+        overlapping("c")
+        assert "1 open" not in host.call_tool("hyperfocus_check", task_id="demo")
+        assert not verify(host)
+        host.fire_hook(turn.end, dict(SESSION, turn_id="a"))
+        host.fire_hook(turn.end, dict(SESSION, turn_id="c"))
+        overlapping("d")
+        assert "1 open" in host.call_tool("hyperfocus_check", task_id="demo")
+        assert verify(host)
+
+
+def test_previous_owner_still_active_after_shorter_request_ends(plugin):
+    with make_host(plugin) as host:
+        start(host, "long")
+        start(host, "brief")
+        host.fire_hook(turn.end, dict(SESSION, turn_id="brief"))
+        start(host, "next")
+        assert not verify(host)
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "The quoted passage now reads:\n> I’ll run the migration.",
+        "다음은 예시입니다.\n  > 테스트를 돌려볼게요.",
+        "보고서 문구입니다.\n『두 개를 확인했습니다.』 완료했습니다.",
+    ],
+)
+def test_quoted_steps_do_not_extend_user_request(plugin, reply):
+    with make_host(plugin) as host:
+        start(host, text="3개 예시를 찾아 줘")
+        assert not verify(host, reply)
+
+
 @pytest.mark.parametrize(
     "answer",
-    ["Not done.", "Nothing has been completed.", "작업이 아직 안 끝났습니다.", "아직 못 했어요."],
+    [
+        "Not done.",
+        "Nothing has been completed.",
+        "작업이 아직 안 끝났습니다.",
+        "아직 못 했어요.",
+    ],
 )
 def test_no_false_positive_completion(plugin, answer):
     with make_host(plugin) as host:
@@ -182,15 +246,15 @@ def test_malformed_todo_invalidates_previous_count(plugin):
         todo(host)
         host.fire_hook(
             tool.finished,
-            dict(
-                session_id="demo",
-                turn_id="turn1",
-                tool_name="todo_list",
-                args={},
-                result="not-json",
-                tool_call_id="bad",
-                status="ok",
-            ),
+            {
+                "session_id": "demo",
+                "turn_id": "turn1",
+                "tool_name": "todo_list",
+                "args": {},
+                "result": "not-json",
+                "tool_call_id": "bad",
+                "status": "ok",
+            },
         )
         assert not verify(host, "완료했습니다.")
 
@@ -201,18 +265,25 @@ def test_control_events_cancel(plugin):
     with make_host(plugin) as host:
         start(host)
         host.fire_hook(
-            human_input.requested, dict(SESSION, kind="clarify", request_id="q", prompt="Question")
+            human_input.requested,
+            dict(SESSION, kind="clarify", request_id="q", prompt="Question"),
         )
         assert not verify(host)
         start(host, "next")
         host.fire_hook(
-            turn.steer_drained, dict(SESSION, turn_id="next", text="stop", stage="after_tools")
+            turn.steer_drained,
+            dict(SESSION, turn_id="next", text="stop", stage="after_tools"),
         )
         assert not verify(host)
         start(host, "last")
         host.fire_hook(
             turn.interrupted,
-            dict(session_key="route", platform="cli", reason="stop", invalidation_reason="user"),
+            {
+                "session_key": "route",
+                "platform": "cli",
+                "reason": "stop",
+                "invalidation_reason": "user",
+            },
         )
         assert not verify(host)
 
@@ -237,10 +308,14 @@ def test_same_step_cannot_be_spent_twice_from_parallel_callbacks(plugin):
     with make_host(plugin, limit=3) as host:
         start(host)
         with ThreadPoolExecutor(4) as pool:
-            assert sum(bool(x) for x in pool.map(lambda _: verify(host), range(12))) == 1
+            assert (
+                sum(bool(x) for x in pool.map(lambda _: verify(host), range(12))) == 1
+            )
 
 
-@pytest.mark.parametrize("msg", ["그만", "진행하지 마", "Stop.", "Don't continue.", "취소해줘"])
+@pytest.mark.parametrize(
+    "msg", ["그만", "진행하지 마", "Stop.", "Don't continue.", "취소해줘"]
+)
 def test_explicit_stop_request(plugin, msg):
     with make_host(plugin) as host:
         start(host, text=msg)
@@ -253,15 +328,15 @@ def test_blocked_tool_ends_nudges_even_without_approval_prompt(plugin):
         start(host)
         host.fire_hook(
             tool.finished,
-            dict(
-                session_id="demo",
-                turn_id="turn1",
-                tool_name="terminal",
-                args={},
-                result="denied",
-                tool_call_id="call-3",
-                status="blocked",
-            ),
+            {
+                "session_id": "demo",
+                "turn_id": "turn1",
+                "tool_name": "terminal",
+                "args": {},
+                "result": "denied",
+                "tool_call_id": "call-3",
+                "status": "blocked",
+            },
         )
         assert not verify(host)
         assert not request(host, 7)
@@ -310,12 +385,22 @@ def test_interrupt_is_scoped_to_route(plugin):
         start(host)
         host.fire_hook(
             turn.interrupted,
-            dict(session_key="route-two", platform="cli", reason="stop", invalidation_reason="user"),
+            {
+                "session_key": "route-two",
+                "platform": "cli",
+                "reason": "stop",
+                "invalidation_reason": "user",
+            },
         )
         assert verify(host)
         host.fire_hook(
             turn.interrupted,
-            dict(session_key="route-one", platform="cli", reason="stop", invalidation_reason="user"),
+            {
+                "session_key": "route-one",
+                "platform": "cli",
+                "reason": "stop",
+                "invalidation_reason": "user",
+            },
         )
         assert not request(host, 7)
 
@@ -356,7 +441,9 @@ def test_reviewed_counts_are_session_scoped(plugin):
         start(host)
         todo(host)
         home = host.services.to_services().profile_home
-        with TestHost(plugin, services=FakeServices(session_id="other", profile_home=home)) as other:
+        with TestHost(
+            plugin, services=FakeServices(session_id="other", profile_home=home)
+        ) as other:
             assert "1 open" not in other.run_command("hyperfocus", "status")
 
 
@@ -399,14 +486,18 @@ def test_patch_confirmation_and_noop(plugin):
         for noop in (True, False):
             host.fire_hook(
                 tool.finished,
-                dict(
-                    session_id="demo",
-                    turn_id="turn1",
-                    tool_name="patch",
-                    args={},
-                    status="ok",
-                    tool_call_id=str(noop),
-                    result={"success": True, "no_change": noop, "files_modified": ["report.md"]},
-                ),
+                {
+                    "session_id": "demo",
+                    "turn_id": "turn1",
+                    "tool_name": "patch",
+                    "args": {},
+                    "status": "ok",
+                    "tool_call_id": str(noop),
+                    "result": {
+                        "success": True,
+                        "no_change": noop,
+                        "files_modified": ["report.md"],
+                    },
+                },
             )
             assert bool(verify(host)) is not noop
