@@ -16,6 +16,11 @@ FILES = (
     "policy.py",
     "goals.py",
     "evidence.py",
+    "skills/dev/SKILL.md",
+    "skills/dev/references/change.md",
+    "skills/dev/references/checks.md",
+    "skills/dev/references/review.md",
+    "skills/dev/references/long-work.md",
     "reminders.py",
     "README.md",
 )
@@ -25,7 +30,7 @@ def bundle(directory: Path) -> Path:
     files = {}
     for name in FILES:
         path = ROOT / name
-        if path.is_symlink() or not path.is_file():
+        if not path.is_file() or path.resolve() != path:
             raise ValueError(f"Expected a regular file: {name}")
         files[name] = path.read_bytes()
     version = re.search(rb'^version: "(\d+\.\d+\.\d+)"$', files["plugin.yaml"], re.M)

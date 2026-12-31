@@ -22,6 +22,7 @@ from .turns import CHECK, Ledger, eligible, settings
 
 plugin = Plugin()
 plugin.system_prompt_section("hyperfocus", render_prompt)
+plugin.skill("dev", "skills/dev/SKILL.md")
 ledger = Ledger()
 
 
