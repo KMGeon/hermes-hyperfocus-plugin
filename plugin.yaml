@@ -1,0 +1,12 @@
+name: hyperfocus
+version: "0.2.0"
+description: "Help Hermes agents follow through, check requested outcomes, and report blockers."
+author: KMGeon
+kind: standalone
+manifest_version: 1
+requires_hermes: ">=1.1.2"
+config_schema:
+  max_continues_per_message:
+    type: int
+    default: 1
+    description: "Same-turn follow-ups after a file edit, 0 to 3. Zero disables follow-ups."
