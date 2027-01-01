@@ -23,6 +23,9 @@ FILES = (
     "skills/dev/references/long-work.md",
     "reminders.py",
     "README.md",
+    "docs/assets/hyperfocus.webp",
+    "docs/assets/test-followup.webp",
+    "docs/assets/dev-workflow.webp",
 )
 
 
@@ -30,6 +33,7 @@ def bundle(directory: Path) -> Path:
     files = {}
     for name in FILES:
         path = ROOT / name
+        # Reject links in parent directories as well as the file itself.
         if not path.is_file() or path.resolve() != path:
             raise ValueError(f"Expected a regular file: {name}")
         files[name] = path.read_bytes()

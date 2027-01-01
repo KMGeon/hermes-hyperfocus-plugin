@@ -1,5 +1,6 @@
-"""Only allow-listed runtime files and the instructions ship."""
+"""Ship only the plugin and its self-contained README."""
 
+import re
 import subprocess
 import sys
 import zipfile
@@ -29,9 +30,17 @@ def test_package_is_reproducible_and_complete(tmp_path):
             "reminders.py",
             "sections.py",
             "README.md",
+            "docs/assets/hyperfocus.webp",
+            "docs/assets/test-followup.webp",
+            "docs/assets/dev-workflow.webp",
         }
-        assert sorted(archive.namelist()) == sorted("hyperfocus/" + name for name in expected)
+        assert sorted(archive.namelist()) == sorted(
+            "hyperfocus/" + name for name in expected
+        )
         for name in expected:
             assert archive.read("hyperfocus/" + name) == (root / name).read_bytes()
+        readme = archive.read("hyperfocus/README.md").decode("utf-8")
+        images = re.findall(r"!\[[^\]]*\]\(([^)]+)\)", readme)
+        assert set(images) == {name for name in expected if name.endswith(".webp")}
     subprocess.run(build, check=True)
     assert first == bundle.read_bytes()
