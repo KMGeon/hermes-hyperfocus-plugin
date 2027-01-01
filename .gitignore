@@ -3,5 +3,8 @@ __pycache__/
 .pytest_cache/
 .venv/
 .superpowers/
+/docs/superpowers/
+/docs/validation/
+/docs/assets/drafts/
 dist/
 .DS_Store
