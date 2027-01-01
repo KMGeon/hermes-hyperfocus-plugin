@@ -6,7 +6,7 @@
 
 Hyperfocus는 Hermes Agent가 파일을 고친 뒤 예고한 검증을 이어가고, 긴 작업에서 빠뜨린 항목을 다시 확인하도록 돕는 플러그인입니다.
 
-**v0.3.1** · Hermes Agent **1.1.2 이상** · 별도 런타임 의존성 없음
+**v0.3.2** · Hermes Agent **1.1.2 이상** · 별도 런타임 의존성 없음
 
 [설치](#설치) · [사용법](#사용법) · [설정](#설정) · [동작 범위](#동작-범위) · [개발 및 검증](#개발-및-검증) · [개발 스킬](#개발-스킬)
 
@@ -29,7 +29,7 @@ Hyperfocus는 Hermes Agent가 파일을 고친 뒤 예고한 검증을 이어가
 
 ## 설치
 
-1. `hyperfocus-0.3.1.zip`을 임시 폴더에 풉니다. 소스에서 설치한다면 저장소 루트에서 `python3 scripts/bundle.py`로 `dist/hyperfocus-0.3.1.zip`을 먼저 만드세요.
+1. `hyperfocus-0.3.2.zip`을 임시 폴더에 풉니다. 소스에서 설치한다면 저장소 루트에서 `python3 scripts/bundle.py`로 `dist/hyperfocus-0.3.2.zip`을 먼저 만드세요.
 2. 터미널에서 압축을 푼 **`hyperfocus/` 폴더의 상위 디렉터리**로 이동합니다.
 3. 아래 명령으로 기본 프로필에 설치합니다. 같은 이름의 폴더가 있으면 복사 전에 멈춥니다. 기존 버전을 사용 중이라면 [교체 절차](#교체와-비활성화)를 먼저 확인하세요.
 
@@ -96,6 +96,8 @@ Hermes가 파일을 고치고 전면 실행 검사를 돌린 뒤 `/hyperfocus re
 - `Check started. Final result not observed.` — 검사가 시작됐지만 종료 결과는 아직 확인되지 않았습니다.
 - `Possible change still running. Recheck the final version.` — 편집이나 다른 실행이 아직 끝나지 않았습니다. 진행 중인 검사나 변경이 있는 동안에는 자동 이어가기도 보류합니다.
 - `Checks after edits: unconfirmed.` — 마지막 수정 뒤에 끝난 검사를 확인할 수 없습니다. 테스트가 끝난 뒤 파일을 다시 고쳐도 이 문구가 나올 수 있습니다.
+
+`git status`, `git diff`, `ls`, `cat`처럼 읽기만 하는 명령은 앞선 검사 결과를 지우지 않습니다. 그 밖의 명령이나 파일을 바꿀 수 있는 외부 도구(MCP)를 쓰면 검사 결과를 다시 확인해야 합니다. `cd app && pytest`, `uv run pytest`, `npx tsc --noEmit`, `npm run test`, `pnpm test`, `yarn test`도 검사로 인식합니다. `pytest | tail`처럼 종료 코드가 가려지는 형태는 인식하지 않습니다.
 
 예를 들어 [빈칸 검색 오류](#개발-스킬)를 고칠 때는 테스트가 실제로 빈칸에서 엔터를 누르는 상황을 다뤘는지도 확인하세요. Hermes는 작업 중에 읽기 전용 도구 `hyperfocus_check`로 같은 기록을 조회할 수 있습니다.
 

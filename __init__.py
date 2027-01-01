@@ -13,7 +13,7 @@ from hermes_sdk import (
 from hermes_sdk import input as human_input
 from hermes_sdk.hooks import AddContext, ContinueTurn
 
-from .evidence import OBSERVE
+from .evidence import OBSERVE, may_change
 from .goals import draft
 from .policy import assess
 from .reminders import with_reminder
@@ -149,6 +149,8 @@ def start(ctx, event):
 def started(ctx, event):
     if event.tool_name in OBSERVE:
         ledger.begin(key(ctx, event), event)
+    elif may_change(event.tool_name):
+        ledger.changed(key(ctx, event), event)
 
 
 @plugin.on(tool.finished)
@@ -165,6 +167,8 @@ def observed(ctx, event):
         ledger.stop(ctx.services.profile_home, event.session_id, event.turn_id)
     elif event.tool_name in OBSERVE:
         ledger.observe(key(ctx, event), event)
+    elif may_change(event.tool_name):
+        ledger.changed(key(ctx, event), event)
 
 
 @plugin.middleware(middleware.llm_request)

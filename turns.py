@@ -52,17 +52,34 @@ PENDING = (
 )
 # The original detector examines the last sentence. A blocker earlier in the reply
 # must take precedence over a confident-sounding final sentence.
-PAUSE = re.compile(
-    r"(?:^|\n)[ \t]*(?:>|~~~|\x60{3})|[?？]|승인|동의|결재|권한|인증|비밀번호|허락|대기|중단|취소|거절|거부|막혔|불가|못했|"
-    r"해\s*주세|알려\s*주|기다|결제|구매|예약|발송|전송|배포|삭제|게시|푸시|"
-    r"승낙|허용해|못\s*했|부탁드|(?:확인|결정|입력|로그인|응답|답변)(?:이|가)?\s*필요|"
-    r"커밋|병합|제출|보내겠|보낼게|주문|송금|"
+BLOCKED = re.compile(
+    r"(?:^|\n)[ \t]*(?:>|~~~|\x60{3})|[?？]|대기|거절|거부|막혔|불가|못\s*했|"
+    r"해\s*주세|알려\s*주|기다|승낙|허용해|부탁드|(?:확인|결정|입력|로그인|응답|답변)(?:이|가)?\s*필요|"
     r"\b(?:ca|could|do|does|did|wo|would|should|is|has|have|was|are)n['’]?t\b|"
     r"\b(?:need (?:your|a) (?:ok|decision|input|response)|decision is required|please decide)\b|"
-    r"\b(?:approv\w*|authori[zs]\w*|permission|confirm\w*|credentials?|password|blocked|"
-    r"waiting|pending|denied|refused|stop|cancel\w*|cannot|unable|not|nothing|never|deploy\w*|publish\w*|"
-    r"consent|go[- ]ahead|sign[- ]off|push|send|delete|buy|pay|purchase|book|if|unless|"
-    r"merge|commit|submit|resubmit|email|post|order|transfer|payment|charge|upload)\b",
+    r"\b(?:approv\w*|authori[zs]\w*|permission|confirm\w*|blocked|"
+    r"waiting|pending|denied|refused|cannot|unable|not|nothing|never|"
+    r"consent|go[- ]ahead|sign[- ]off|if|unless)\b",
+    re.IGNORECASE,
+)
+# Consequential actions and access. They are also everyday product features, so a
+# finished edit to one ("결제 화면을 고쳤습니다") is a report and not a next step.
+SENSITIVE = re.compile(
+    r"승인|동의|결재|권한|인증|비밀번호|허락|중단|취소|결제|구매|예약|발송|전송|배포|삭제|게시|푸시|"
+    r"커밋|병합|제출|보내겠|보낼게|주문|송금|"
+    r"\b(?:credentials?|password|stop|cancel\w*|deploy\w*|publish\w*|push|send|delete|buy|pay|"
+    r"purchase|book|merge|commit|submit|resubmit|email|post|order|transfer|payment|charge|upload)\b",
+    re.IGNORECASE,
+)
+_SENTENCES = re.compile(r"(?<=[.!。])\s+|\n+")
+_EDITED = re.compile(
+    r"(?:고쳤|바꿨|(?:수정|변경|추가|구현|개선|해결|교체)했)(?:습니다|어요|다)[.!。\s]*$|"
+    r"^\s*(?:i(?:['’]ve| have)? )?"
+    r"(?:fixed|updated|changed|corrected|added|refactored|implemented|adjusted|renamed)\b",
+    re.IGNORECASE,
+)
+_UNSETTLED = re.compile(
+    r"필요|없|아직|보류|전에|겠|게요|\b(?:will|going to|need\w*|before|next|now)\b|['’]ll\b",
     re.IGNORECASE,
 )
 DONE = re.compile(
@@ -73,9 +90,20 @@ DONE = re.compile(
 )
 
 
+def paused(reply):
+    """True when the reply reports a blocker or touches an action that needs the user."""
+    if BLOCKED.search(reply):
+        return True
+    return any(
+        SENSITIVE.search(sentence)
+        and (not _EDITED.search(sentence) or _UNSETTLED.search(sentence))
+        for sentence in _SENTENCES.split(reply)
+    )
+
+
 def claims_completion(reply):
     return bool(
-        reply and len(reply) <= 12000 and not PAUSE.search(reply) and DONE.search(reply)
+        reply and len(reply) <= 12000 and not paused(reply) and DONE.search(reply)
     )
 
 
@@ -460,6 +488,13 @@ class Ledger:
             elif update[0] > row.revision:
                 row.revision, row.pending = update
 
+    def changed(self, key, event):
+        """Another tool may have changed files. Earlier checks no longer apply."""
+        with self.lock:
+            row = self.records.get(key)
+            if row and row.ended is None and row.turn_id == event.turn_id:
+                row.evidence.invalidate()
+
     def note(self, key, event, owner):
         """At most two short checkpoints, spaced by at least four model calls."""
         count = event.api_call_count
@@ -492,7 +527,7 @@ class Ledger:
             or len(event.changed_paths) > 128
             or not reply
             or len(reply) > 12000
-            or PAUSE.search(reply)
+            or paused(reply)
             or type(event.attempt) is not int
         ):
             return None

@@ -29,12 +29,18 @@ def message_text(message):
 # Silence unsolicited checkpoints too: an approval or a constraint belongs to
 # the user, never to the assistant's subsequent description of its intentions.
 _LIMIT_KO = re.compile(
-    r"(?:하지|돌리지|시키지|보지|넘기지|넘어가지|보내지|열지|지)[ ]*"
-    r"(?:마|말[고아도자]|않아도|말라|말 *것)|금지|생략|건너 *뛰|필요 *없|"
+    # "마" must close the word or carry an imperative ending. Otherwise "페이지
+    # 마이그레이션" and "이미지 마스크" read as prohibitions.
+    r"지[ ]*(?:마(?:세|시|십|라|요|용|셔|셈|쇼|줘|(?![가-힣]))|"
+    r"말[고아도자]|않아도|말라|말 *것)|금지|생략|건너 *뛰|필요 *없|"
     r"(?:테스트|검사|실행|확인|검증|체크)[은는을를]? *(?:빼|제외|내가|제가|직접 할)|"
     r"(?:확인|실행|추가|테스트|시험|검증|검사|후속[ ]*작업)[은는을를]?[ ]*없[이음]|"
     r"안[ ]*(?:해도|돌려도)|여기서[ ]*끝|"
-    r"(?:까지만|여기까지|거기까지|그만해|멈춰|멈추|중단해|종료해|종료하|끝내|끝내줘)|"
+    r"까지만|여기까지|거기까지|"
+    # A subject in front ("화면이 멈춰") or an adnominal form ("멈추는") describes
+    # a symptom. Only an instruction to the agent limits the request.
+    r"(?<![이가] )(?<![이가] (?:계속|자꾸|가끔) )(?:그만해|멈춰|중단해|종료해)(?! *(?:있|버리|버려|서))|"
+    r"(?:멈추|종료하|끝내)(?:고|자|라|세요|십시오|시고| *줘| *주세요|(?![가-힣]))|"
     r"(?:설명|검토|분석|조사|번역|리뷰|초안|수정|패치|저장|작성|변경|고치기)만 *(?:해|하|부탁|[.!。]|$)|"
     r"(?:파일|문구|오타|줄|부분|코드)만 *(?:저장|수정|고쳐|변경|바꿔)|"
     r"기다려|보류|물어봐|먼저 *물어|(?:승인|허락|동의)(?:을|를|부터)? *(?:받|구)|"
@@ -44,12 +50,18 @@ _STOP_KO = re.compile(r"(?:^|[ .!,;])(?:그만|중지|중단|종료|취소)(?:[.
 _LIMIT_EN = re.compile(
     r"\b(?:"
     r"(?:nothing else|no need to|i(?:'ll| will) (?:run|check|test|verify))\b|"
-    r"(?:do not|don't|dont|must not|never|skip|avoid|refrain from|without)\b(?!-\w)|"
+    r"(?:must not|skip|refrain from)\b(?!-\w)|"
+    # Leave out reported symptoms ("users don't see", "never stops") and
+    # qualities of the change itself ("without breaking the API").
+    r"(?:do not|don't|dont)\b(?!-\w| (?:see|appear|exist|match|fit|receive)\b| work\b(?! on))|"
+    r"never\b(?!-\w| \w+[^\Ws]s\b)|"
+    r"(?:avoid|without)\b(?!-\w| (?:breaking|losing|affecting|causing|duplicat\w+|regress\w*)\b)|"
     r"no (?:more |extra |further |additional |other |follow[- ]?up |automated )*"
     r"(?:work|steps?|tests?|testing|pytest|checks?|verification|validation|execution|running|runs?|actions?|"
     r"edits?|changes?|tools?|responses?|repl(?:y|ies)|messages?|follow[- ]?ups?|continuation|next steps?)\b|"
     r"(?:stop|pause|finish|end) (?:right )?(?:here|there|now|after|immediately)\b|"
-    r"(?:then|and) (?:stop|pause|wait|finish|end)\b|"
+    r"(?:then|and) (?:stop|pause|wait|finish|end)(?= *(?:$|[^\w\s-])| (?:here|there|now|right|immediately|"
+    r"after\w*|when|until|once|before|for|working|testing|the (?:turn|task|work|session))\b)|"
     r"(?:stop|pause|wait|cancel)(?=$|[.!?,;])|"
     r"(?:wait for|hold off|leave it (?:there|at that)|nothing more|that's (?:it|all)|off limits)\b|"
     r"(?:ask me|check with me|(?:need|get|require|await) (?:my |user )?(?:permission|approval|consent))\b|"
@@ -115,8 +127,18 @@ _LIST = re.compile(r"^(?:[-*+] |[0-9]{1,2}[.)] )\S", re.MULTILINE)
 # Only add static checks for a direct request. Captured text, filenames and
 # quoted instructions must never be copied into a later system message.
 _INDIRECT = re.compile(
-    r"[?？]|번역|설명|방법|할 수 있|가능할|"
+    r"번역 *(?:해|하|부탁)|설명 *(?:해|하|부탁)|방법[을이은]? *(?:좀 *)?(?:알려|설명|뭐|무엇|있|없)|"
+    r"어떻게|할 수 있(?!게|도록)|가능할|"
     r"\b(?:translate|explain|how (?:to|can|do|would)|is it possible)\b"
+)
+# These can also be the subject of an edit ("상품 설명 줄바꿈 고쳐 줘") or the
+# polite form of one ("고쳐 줄래?"). A direct edit request settles it.
+_MAYBE_INDIRECT = re.compile(r"[?？]|번역|설명|방법")
+_EDIT_REQUEST = re.compile(
+    r"(?:고쳐|바꿔|만들어|(?:수정|변경|추가|구현|제거|개선|해결|교체)해) *"
+    r"(?:줘(?!야)|주세요|줄래|줄 수 있|주실|주시겠|주겠)|"
+    r"\b(?:can|could|would|will) you (?:please )?"
+    r"(?:fix|change|update|add|implement|refactor|correct|rename|remove|replace)\b"
 )
 _CHECKS = (
     (
@@ -245,7 +267,9 @@ def assess(message) -> Request:
         not _CHECK_REQUEST.search(flat) or _limited(_REMOTE_ONLY.sub("", flat))
     ):
         return Request(quiet=True)
-    if _INDIRECT.search(flat):
+    if _INDIRECT.search(flat) or (
+        _MAYBE_INDIRECT.search(flat) and not _EDIT_REQUEST.search(flat)
+    ):
         return Request(quiet=True)
     quoted = _QUOTED.search(text)
     if (quoted or ":" in flat) and _QUOTED_REQUEST.search(flat):
