@@ -15,7 +15,7 @@ from run_agent import AIAgent
 plugins.discover_plugins()
 command = plugins.get_plugin_command_handler("hyperfocus")
 
-def scenario(name, request, steps, *, off=False):
+def scenario(name, request, steps, *, off=False, toolsets=(), iterations=7):
     sid = "hf-" + name
     scope = dict(session_id=sid, platform="cli", source="cli")
     set_session_vars(**scope, profile="default")
@@ -47,8 +47,8 @@ def scenario(name, request, steps, *, off=False):
         agent = AIAgent(
             api_key="isolated-fixture", base_url="https://fixture.invalid/v1",
             model="gpt-4o-mini",provider="custom",api_mode="chat_completions",
-            max_iterations=7,quiet_mode=True,skip_memory=True,skip_background_review=True,
-            skip_context_files=True,enabled_toolsets=["file","todo","skills","hyperfocus"],
+            max_iterations=iterations,quiet_mode=True,skip_memory=True,skip_background_review=True,
+            skip_context_files=True,enabled_toolsets=["file","todo","skills","hyperfocus",*toolsets],
             platform="cli",session_id=sid,save_trajectories=False,cwd=str(Path.cwd()),
             run_budget_seconds=18
         )

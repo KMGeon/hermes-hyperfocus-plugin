@@ -1,6 +1,6 @@
 ---
 name: dev
-description: Use when coding, fixing bugs, testing or reviewing code. 개발
+description: Software only. Code, bugs, features, testing, review. 개발 전용
 ---
 
 # Hyperfocus development

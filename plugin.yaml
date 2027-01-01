@@ -1,5 +1,5 @@
 name: hyperfocus
-version: "0.3.0"
+version: "0.3.1"
 description: "Help Hermes agents check outcomes, report gaps and draft goals. Includes one on-demand development skill."
 author: KMGeon
 kind: standalone

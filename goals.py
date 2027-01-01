@@ -9,6 +9,10 @@ _SECRET = re.compile(
     # Also recognize quoted JSON keys, URL parameters and Korean labels
     # with a particle in place of the usual colon or equals separator.
     r"""|(?:token|secret|session[ _-]?id|cookie|auth|credential|signature|\bkey)["']?\s*[:=]"""
+    r"""|(?:token|secret|pwd|passcode|session[ _-]?(?:id|key))(?:[ _-]?value)?["']?\s*(?:[:=]|\bis\s+\S)"""
+    r"""|(?:\b(?:otp|pin|[2m]fa)|(?:인증|일회용)\s*코드)(?:[ _-]?(?:code|번호))?["']?\s*"""
+    r"(?:(?:은|는|is)\s*)?(?:[:=]|\d{3,})"
+    r"|(?:세션|비밀)\s*(?:키|코드)|(?:토큰|암호|인증번호)(?:\s*값)?[은는]\S"
     r"|비밀[ _-]?(?:번호|키)|비번|(?:api|인증|접근)[ _-]?키"
     r"""|(?:비밀|암호|토큰|인증번호)(?:은|는|이|가|값)?(?:["']?\s*[:=]|\s+\S)"""
     r"|(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|AKIA)[a-z0-9_-]{5,}"

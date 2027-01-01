@@ -15,7 +15,7 @@ def message_text(message):
     parts = []
     size = 0
     for part in message:
-        if isinstance(part, dict) and part.get("type") in {"text", "input_text"}:
+        if isinstance(part, dict) and part.get("type") in ("text", "input_text"):
             part = part.get("text")
         if isinstance(part, str):
             size += len(part)
@@ -28,24 +28,43 @@ def message_text(message):
 # A restriction can be a second sentence or a fragment of the editing request.
 # Silence unsolicited checkpoints too: an approval or a constraint belongs to
 # the user, never to the assistant's subsequent description of its intentions.
-_LIMIT = re.compile(
+_LIMIT_KO = re.compile(
     r"(?:하지|돌리지|시키지|보지|넘기지|넘어가지|보내지|열지|지)[ ]*"
     r"(?:마|말[고아도자]|않아도|말라|말 *것)|금지|생략|건너 *뛰|필요 *없|"
     r"(?:테스트|검사|실행|확인|검증|체크)[은는을를]? *(?:빼|제외|내가|제가|직접 할)|"
     r"(?:확인|실행|추가|테스트|시험|검증|검사|후속[ ]*작업)[은는을를]?[ ]*없[이음]|"
     r"안[ ]*(?:해도|돌려도)|여기서[ ]*끝|"
     r"(?:까지만|여기까지|거기까지|그만해|멈춰|멈추|중단해|종료해|종료하|끝내|끝내줘)|"
-    r"(?:설명|검토|분석|조사|번역|리뷰|초안|수정|패치|저장|작성|변경|고치기)만 *(?:해|하|부탁|$)|"
-    r"\b(?:nothing else|no need to|i(?:'ll| will) (?:run|check|test|verify))\b|"
-    r"\b(?:do not|don't|dont|must not|never|skip|avoid|refrain from|without)\b(?!-\w)|"
-    r"\bno (?:more |extra |further |additional |other |follow[- ]?up |automated )*"
-    r"(?:tests?|pytest|checks?|verification|validation|execution|running|runs?|actions?|"
-    r"edits?|changes?|tools?|responses?|repl(?:y|ies)|messages?|follow[- ]?ups?|continuation|next steps?)\b|"
-    r"\b(?:stop|pause|finish|end) (?:right )?(?:here|there|now|after|immediately)\b|"
-    r"\b(?:then|and) (?:stop|pause|wait|finish|end)\b|"
-    r"\b(?:edit|patch|explain|review|analysis|read|draft|write|fix|change|typo)[- ]only\b|"
-    r"\b(?:only|just) (?:explain|review|write|edit|patch|change|fix)\b"
+    r"(?:설명|검토|분석|조사|번역|리뷰|초안|수정|패치|저장|작성|변경|고치기)만 *(?:해|하|부탁|[.!。]|$)|"
+    r"(?:파일|문구|오타|줄|부분|코드)만 *(?:저장|수정|고쳐|변경|바꿔)|"
+    r"기다려|보류|물어봐|먼저 *물어|(?:승인|허락|동의)(?:을|를|부터)? *(?:받|구)|"
+    r"추가 *작업 *없이"
 )
+_STOP_KO = re.compile(r"(?:^|[ .!,;])(?:그만|중지|중단|종료|취소)(?:[.!。]|$)")
+_LIMIT_EN = re.compile(
+    r"\b(?:"
+    r"(?:nothing else|no need to|i(?:'ll| will) (?:run|check|test|verify))\b|"
+    r"(?:do not|don't|dont|must not|never|skip|avoid|refrain from|without)\b(?!-\w)|"
+    r"no (?:more |extra |further |additional |other |follow[- ]?up |automated )*"
+    r"(?:work|steps?|tests?|testing|pytest|checks?|verification|validation|execution|running|runs?|actions?|"
+    r"edits?|changes?|tools?|responses?|repl(?:y|ies)|messages?|follow[- ]?ups?|continuation|next steps?)\b|"
+    r"(?:stop|pause|finish|end) (?:right )?(?:here|there|now|after|immediately)\b|"
+    r"(?:then|and) (?:stop|pause|wait|finish|end)\b|"
+    r"(?:stop|pause|wait|cancel)(?=$|[.!?,;])|"
+    r"(?:wait for|hold off|leave it (?:there|at that)|nothing more|that's (?:it|all)|off limits)\b|"
+    r"(?:ask me|check with me|(?:need|get|require|await) (?:my |user )?(?:permission|approval|consent))\b|"
+    r"(?:edit|patch|explain|review|analysis|read|draft|write|fix|change|typo|save)[- ]only\b|"
+    r"(?:only|just) (?:explain|review|write|edit|patch|change|fix|save)\b"
+    r")"
+)
+
+
+def _limited(text):
+    if not text.isascii() and (_LIMIT_KO.search(text) or _STOP_KO.search(text)):
+        return True
+    return bool(_LIMIT_EN.search(text))
+
+
 # Omit an independent prohibition on publishing only when its boundary is
 # clear. In "don't deploy or run tests" the negation covers both verbs.
 _REMOTE_ONLY = re.compile(
@@ -58,6 +77,10 @@ _CHECK_REQUEST = re.compile(
 )
 _QUOTED = re.compile(
     r"[\x60\"“”‘’「」『』《》〈〉]|~~~|(?:^|\n)[ \t]*>|(?:^|\s)'[^'\n]+'"
+)
+_QUOTED_REQUEST = re.compile(
+    r"^(?:>|~~~|[\x60\"“‘「『《〈]|'[^']+'$)|"
+    r"\b(?:quote|quoted|says|said|example|sample)\s*:|(?:인용|예시|원문)\s*:"
 )
 _INTENT = re.compile(
     r"비교|조사|찾아|찾고|추천|정리|뽑아|알려|나열|제시|선정|골라|작성|보여|"
@@ -205,19 +228,38 @@ class Request:
 
 def assess(message) -> Request:
     text = _normal(message_text(message))
-    if not text or len(text) > 16000:
+    if (
+        not text.strip()
+        or len(text) > 16000
+        or (
+            not text.isascii()
+            and any(
+                unicodedata.category(ch) == "Cf"
+                for ch in (set(text) if len(text) > 256 else text)
+            )
+        )
+    ):
         return Request(quiet=True)
     flat = " ".join(text.split())
-    check = _REMOTE_ONLY.sub("", flat) if _CHECK_REQUEST.search(flat) else flat
-    if _LIMIT.search(check):
+    if _limited(flat) and (
+        not _CHECK_REQUEST.search(flat) or _limited(_REMOTE_ONLY.sub("", flat))
+    ):
         return Request(quiet=True)
-    if _QUOTED.search(text) or _INDIRECT.search(flat):
+    if _INDIRECT.search(flat):
+        return Request(quiet=True)
+    quoted = _QUOTED.search(text)
+    if (quoted or ":" in flat) and _QUOTED_REQUEST.search(flat):
+        return Request(quiet=True)
+    if quoted:
         return Request()
     checks = tuple(note for pattern, note in _CHECKS if pattern.search(flat))
-    if not _INTENT.search(flat) or _AMBIGUOUS.search(flat):
-        return Request(checks=checks)
     matches = list(_COUNT.finditer(flat))
-    if len(matches) != 1 or len(_QUANTITY.findall(flat)) > 1:
+    if (
+        len(matches) != 1
+        or not _INTENT.search(flat)
+        or _AMBIGUOUS.search(flat)
+        or len(_QUANTITY.findall(flat)) > 1
+    ):
         return Request(checks=checks)
     m = matches[0]
     n = _number(m["n"])

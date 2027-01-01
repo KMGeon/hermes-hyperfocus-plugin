@@ -23,14 +23,26 @@ _SKIP = {
     "-V",
     "--version",
     "--collect-only",
+    "--collectonly",
     "--co",
+    "--fixtures",
+    "--showfixtures",
+    "--fixtures-per-test",
+    "--markers",
+    "--setup-plan",
+    "--trace-config",
     "--fix",
     "--fix-only",
+    "--add-noqa",
+    "--show-files",
+    "--show-settings",
     "--dry-run",
     "--if-present",
     "--show-config",
     "--showConfig",
+    "--listFilesOnly",
 }
+_MUTATIONS = {"delegate_task", "execute_code", "write_file", "patch"}
 OBSERVE = {
     "web_search",
     "web_extract",
@@ -56,6 +68,10 @@ def check_name(args):
         return None
     parts = tuple(cmd.split())
     if any(word.split("=", 1)[0] in _SKIP for word in parts):
+        return None
+    if parts[:2] == ("tsc", "--noEmit") and (
+        "false" in parts or parts.count("--noEmit") > 1
+    ):
         return None
     for prefix, label in _CHECKS.items():
         if parts[: len(prefix)] == prefix:
@@ -94,6 +110,15 @@ def _call_id(event):
     return hash((event.api_request_id, event.tool_call_id, event.tool_name))
 
 
+def _arguments(args, *fields):
+    # Requiring a matching call ID alone is insufficient for a reused ID or
+    # a rewritten command. Retain no command, directory or file names.
+    values = tuple(args.get(field) for field in fields)
+    if all(value is None or type(value) in (str, int, bool) for value in values):
+        return hash(tuple((type(value), value) for value in values))
+    return None
+
+
 @dataclass
 class Evidence:
     searches: bool = False
@@ -101,8 +126,10 @@ class Evidence:
     terminal: int | None = None
     browser: int | None = None
     version: int = 0
-    running: dict[int, tuple[int, str]] = field(default_factory=dict)
-    reading: set[int] = field(default_factory=set)
+    running: dict[int, tuple[int, str, int]] = field(default_factory=dict)
+    reading: dict[int, int] = field(default_factory=dict)
+    mutating: set[int] = field(default_factory=set)
+    uncertain: bool = False
     seen: set[int] = field(default_factory=set)
     checks: dict[str, int] = field(default_factory=dict)
     full: set[int] = field(default_factory=set)
@@ -112,76 +139,117 @@ class Evidence:
     def invalidate(self):
         self.version += 1
         self.checks.clear()
+        self.terminal = None
         self.reading.clear()
         self.full.clear()
         self.partial.clear()
 
     def begin(self, event):
+        token = _call_id(event)
         if event.tool_name in {"read_file", "terminal"}:
-            token = _call_id(event)
             if token in self.seen or len(self.seen) >= 512:
                 # Two starts with the same identity make both results
                 # ambiguous. Never replace a pending call with a fresh one.
                 self.incomplete = True
                 self.running.pop(token, None)
-                self.reading.discard(token)
+                self.reading.pop(token, None)
                 if event.tool_name == "terminal":
                     self.invalidate()
+                    self.uncertain = True
                 return
             self.seen.add(token)
         if event.tool_name == "terminal":
             label = check_name(event.args)
-            if not label:
-                self.invalidate()
+            args = _arguments(event.args, "command", "workdir", "cwd", "background")
+            if not label or args is None:
+                self._mutation_started(token)
                 return
             # A new independent run replaces the previous result. Concurrent
             # runs with this label share the worst outcome until they finish.
-            if (self.version, label) not in self.running.values():
+            if not any(
+                pair[:2] == (self.version, label) for pair in self.running.values()
+            ):
                 self.checks.pop(label, None)
+            self.terminal = None
             if len(self.running) < 32:
-                self.running[token] = (self.version, label)
+                self.running[token] = (self.version, label, args)
             else:
                 self.incomplete = True
+                self.uncertain = True
         elif event.tool_name == "read_file":
-            if len(self.reading) < 32:
-                self.reading.add(token)
+            args = _arguments(event.args, "path", "offset", "limit")
+            if len(self.reading) < 32 and args is not None:
+                self.reading[token] = args
             else:
                 self.incomplete = True
         elif event.tool_name == "browser_exec":
             self.browser = None
-        elif event.tool_name in {
-            "delegate_task",
-            "execute_code",
-            "write_file",
-            "patch",
-        }:
-            self.invalidate()
+        elif event.tool_name in _MUTATIONS:
+            self._mutation_started(token)
+
+    def _mutation_started(self, token):
+        self.invalidate()
+        if token in self.mutating or len(self.mutating) >= 32:
+            self.incomplete = True
+            self.uncertain = True
+        else:
+            self.mutating.add(token)
 
     def observe(self, event, data, edits):
         name = event.tool_name
-        if name in {"delegate_task", "execute_code", "write_file", "patch"}:
+        token = _call_id(event)
+        if name in _MUTATIONS:
+            self.mutating.discard(token)
             self.invalidate()
         if name == "terminal":
-            began = self.running.pop(_call_id(event), None)
-            self.terminal = _exit(data) if data else None
+            began = self.running.pop(token, None)
+            self.mutating.discard(token)
+            code = _exit(data) if data else None
+            self.terminal = None
             label = check_name(event.args)
+            args = _arguments(event.args, "command", "workdir", "cwd", "background")
+            if event.args.get("background") or (
+                data
+                and any(
+                    data.get(key)
+                    for key in (
+                        "background",
+                        "running",
+                        "timeout",
+                        "timed_out",
+                        "cancelled",
+                    )
+                )
+            ):
+                self.uncertain = True
+                self.incomplete = True
             if not label:
                 self.invalidate()
-            elif began != (self.version, label):
-                self.terminal = None
+                if began is None and not self.uncertain and not self.mutating:
+                    self.terminal = code
+            elif (
+                self.mutating or self.uncertain or began != (self.version, label, args)
+            ):
+                if self.checks.get(label) == 0:
+                    self.checks.pop(label)
                 self.incomplete = True
-            elif edits:
-                if self.terminal is None:
-                    self.incomplete = True
-                elif not self.checks.get(label):
-                    self.checks[label] = self.terminal
+            elif code is None:
+                self.incomplete = True
+            else:
+                self.terminal = code
+                if edits and not self.checks.get(label):
+                    self.checks[label] = code
             return
         if name == "read_file":
-            token = _call_id(event)
-            if token in self.reading:
-                self.reading.remove(token)
-                if data:
-                    self._read(event.args, data, edits)
+            began = self.reading.pop(token, None)
+            if (
+                began is not None
+                and data
+                and not self.mutating
+                and not self.uncertain
+                and began == _arguments(event.args, "path", "offset", "limit")
+            ):
+                self._read(event.args, data, edits)
             return
         if name == "browser_exec":
             code = _exit(data) if data else None
@@ -207,7 +275,7 @@ class Evidence:
                     isinstance(r, dict)
                     and not r.get("error")
                     and not r.get("blocked")
-                    and r.get("success") is not False
+                    and r.get("success", True) is True
                     and _text(r.get("content"))
                     for r in results[:100]
                 )
@@ -256,6 +324,8 @@ class Evidence:
             )
         if self.running:
             out.append("Check started. Final result not observed.")
+        if self.mutating:
+            out.append("Possible change still running. Recheck the final version.")
         if self.terminal is not None:
             out.append(f"Terminal exit {self.terminal}.")
         if self.browser is not None:

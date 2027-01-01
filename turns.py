@@ -6,11 +6,14 @@ import json
 import re
 import threading
 import time
+from collections import Counter
 from dataclasses import dataclass, field
 
 from .detector import is_announced_step
 from .evidence import Evidence
 from .policy import Request, message_text
+
+CAPACITY = 512
 
 AUTOMATIC = (
     "[Continuing toward your standing goal",
@@ -24,7 +27,7 @@ AUTOMATIC = (
     "[Goal set] Continue with the goal you were just given",
     "[System note: The previous turn was interrupted by ",
 )
-EXCLUDED = {"cron", "subagent", "webhook", "msgraph_webhook", "kanban", "heartbeat"}
+LOCAL = {"cli", "tui", "local", "gui", "desktop"}
 OTHER_CONTROLLERS = {
     "omh",
     "stall-guard",
@@ -52,9 +55,14 @@ PENDING = (
 PAUSE = re.compile(
     r"(?:^|\n)[ \t]*(?:>|~~~|\x60{3})|[?？]|승인|동의|결재|권한|인증|비밀번호|허락|대기|중단|취소|거절|거부|막혔|불가|못했|"
     r"해\s*주세|알려\s*주|기다|결제|구매|예약|발송|전송|배포|삭제|게시|푸시|"
+    r"승낙|허용해|못\s*했|부탁드|(?:확인|결정|입력|로그인|응답|답변)(?:이|가)?\s*필요|"
+    r"커밋|병합|제출|보내겠|보낼게|주문|송금|"
+    r"\b(?:ca|could|do|does|did|wo|would|should|is|has|have|was|are)n['’]?t\b|"
+    r"\b(?:need (?:your|a) (?:ok|decision|input|response)|decision is required|please decide)\b|"
     r"\b(?:approv\w*|authori[zs]\w*|permission|confirm\w*|credentials?|password|blocked|"
     r"waiting|pending|denied|refused|stop|cancel\w*|cannot|unable|not|nothing|never|deploy\w*|publish\w*|"
-    r"consent|go[- ]ahead|sign[- ]off|push|send|delete|buy|pay|purchase|book|if|unless)\b",
+    r"consent|go[- ]ahead|sign[- ]off|push|send|delete|buy|pay|purchase|book|if|unless|"
+    r"merge|commit|submit|resubmit|email|post|order|transfer|payment|charge|upload)\b",
     re.IGNORECASE,
 )
 DONE = re.compile(
@@ -71,22 +79,49 @@ def claims_completion(reply):
     )
 
 
-def eligible(ctx, event):
-    """Known automatic turns get guidance only. Absence of markers is not authorization."""
-    s = ctx.session
+def audience(session, platform=None, sender=None):
+    """Only a local client or a fully identified private sender can use observations."""
+    s = session
     if (
-        not event.turn_id
-        or not event.platform
-        or event.platform in EXCLUDED
-        or event.parent_session_id
-        or s.cron is not None
+        s.cron is not None
         or s.turn_origin is not None
         or s.fork_origin
         or s.in_delegated_child(include_subprocesses=True)
         or s.webhook_delivery_platforms is not None
         or s.kanban_task_id
-        or s.chat_type in {"group", "channel"}
     ):
+        return None
+    origin = s.origin
+    if origin is None:
+        if (s.platform or s.surface) not in LOCAL or (
+            platform and platform not in LOCAL
+        ):
+            return None
+        return hash(("local", s.key))
+    if (
+        origin.chat_type not in {"dm", "thread"}
+        or not (s.key and origin.platform and origin.chat_id and origin.user_id)
+        or (origin.chat_type == "thread" and not origin.thread_id)
+        or (sender and sender != origin.user_id)
+        or (platform and platform != origin.platform)
+        or (s.platform and s.platform != origin.platform)
+    ):
+        return None
+    return hash(
+        (
+            s.key,
+            origin.platform,
+            origin.chat_type,
+            origin.chat_id,
+            origin.thread_id,
+            origin.user_id,
+        )
+    )
+
+
+def eligible(event):
+    """Known automatic turns get guidance only. Absence of markers is not authorization."""
+    if not event.turn_id or not event.platform or event.parent_session_id:
         return False
     message = message_text(event.user_message)
     return (
@@ -125,7 +160,7 @@ def parse_result(result):
         not isinstance(result, dict)
         or result.get("error")
         or "not_saved" in result
-        or result.get("success") is False
+        or result.get("success", True) is not True
         or result.get("blocked")
     ):
         return None
@@ -152,19 +187,31 @@ def summary(result):
 
 def edit_paths(event, result):
     """Match Hermes' reported paths, using process-local hashes instead of retaining paths."""
+    if any(
+        result.get(flag) for flag in ("running", "timed_out", "cancelled", "no_change")
+    ):
+        return set()
     if event.tool_name == "patch":
-        if result.get("success") is not True or result.get("no_change"):
+        if result.get("success") is not True:
             return set()
     else:
         size = result.get("bytes_written")
-        if type(size) is not int or size < 0 or result.get("verified") is False:
+        if (
+            type(size) is not int
+            or size < 0
+            or result.get("verified", True) is not True
+        ):
             return set()
     paths = result.get("files_modified") or [
         result.get("resolved_path") or event.args.get("path")
     ]
-    if not isinstance(paths, list) or len(paths) > 128:
+    if (
+        not isinstance(paths, list)
+        or len(paths) > 128
+        or not all(isinstance(p, str) and p for p in paths)
+    ):
         return set()
-    return {hash(p) for p in paths if isinstance(p, str) and p}
+    return {hash(p) for p in paths}
 
 
 @dataclass
@@ -173,7 +220,8 @@ class Record:
     platform: str
     limit: int
     reminders: bool
-    route: str
+    route: int | None
+    audience: int
     request: Request
     task: int | None = None
     evidence: Evidence = field(default_factory=Evidence)
@@ -188,6 +236,7 @@ class Record:
     edits: set[int] = field(default_factory=set)
     accepted: set[int] = field(default_factory=set)
     previous: set[int] = field(default_factory=set)
+    saturated: bool = False
 
     def summary(self):
         restriction = (
@@ -231,81 +280,120 @@ class Ledger:
     def __init__(self):
         self.records = {}
         self.retired = {}
+        self.overlaps = Counter()
         self.lock = threading.Lock()
 
     def _retire(self, key, *, superseded=False):
         row = self.records.pop(key)
         # Forget the observations immediately. A superseded owner can still
         # send a tool invocation or pre_verify with no turn_id until turn.end.
-        self.retired[(key, row.turn_id)] = superseded and row.ended is None
-        if len(self.retired) > 512:
-            ended = (owner for owner, live in self.retired.items() if not live)
-            self.retired.pop(next(ended, next(iter(self.retired))))
+        live = superseded and row.ended is None
+        self.retired[(key, row.turn_id)] = live
+        if live:
+            self.overlaps[key] += 1
+        if len(self.retired) > CAPACITY:
+            # Admission below reserves room for every still-active owner.
+            ended = next(owner for owner, busy in self.retired.items() if not busy)
+            del self.retired[ended]
 
-    def _overlap(self, key):
-        return any(
-            live and session == key for (session, _), live in self.retired.items()
-        )
+    def _release(self, owner):
+        if self.retired.get(owner):
+            self.retired[owner] = False
+            key = owner[0]
+            self.overlaps[key] -= 1
+            if not self.overlaps[key]:
+                del self.overlaps[key]
 
-    def start(self, key, event, limit, reminders, route, request):
+    def start(self, key, event, limit, reminders, route, request, owner):
         with self.lock:
             previous = self.records.get(key)
             if (key, event.turn_id) in self.retired or (
-                previous and previous.turn_id == event.turn_id
+                previous and (previous.turn_id == event.turn_id or previous.saturated)
             ):
                 return False
             if previous:
+                if previous.ended is None and self.overlaps.total() >= CAPACITY:
+                    # No way to disambiguate another turn without dropping a live
+                    # owner. Keep this session quiet until reset or close.
+                    previous.saturated = True
+                    previous.limit = 0
+                    previous.reminders = False
+                    return False
                 self._retire(key, superseded=True)
-            if self._overlap(key):
+            elif len(self.records) >= CAPACITY:
+                candidate = next(
+                    (
+                        k
+                        for k, r in self.records.items()
+                        if r.ended is not None and not r.saturated
+                    ),
+                    None,
+                )
+                if candidate is None:
+                    return False
+                self._retire(candidate)
+            if key in self.overlaps:
                 limit = 0
             row = Record(
-                event.turn_id, event.platform, limit, reminders, route, request
+                event.turn_id,
+                event.platform,
+                limit,
+                reminders,
+                hash(route) if route else None,
+                owner,
+                request,
             )
             if event.task_id:
                 row.task = hash(event.task_id)
             if previous:
                 row.previous = previous.accepted
             self.records[key] = row
-            if len(self.records) > 512:
-                self._retire(next(iter(self.records)))
             return True
 
     def stop(self, profile, session_id=None, turn_id=None, route=None):
         with self.lock:
+            if self.overlaps and not turn_id and not route:
+                for owner in self.retired:
+                    scope = owner[0]
+                    if scope[0] == profile and (
+                        not session_id or session_id == scope[1]
+                    ):
+                        self._release(owner)
             keys = [(profile, session_id)] if session_id else list(self.records)
             for key in keys:
                 row = self.records.get(key)
                 if not row or key[0] != profile or (turn_id and turn_id != row.turn_id):
                     continue
-                if route and row.route and row.route != route:
+                if route and row.route is not None and row.route != hash(route):
                     continue
                 self._retire(key)
 
     def end(self, key, event):
         with self.lock:
             owner = (key, event.turn_id)
-            if owner in self.retired:
-                self.retired[owner] = False
+            self._release(owner)
             row = self.records.get(key)
             if row and row.turn_id == event.turn_id:
                 row.ended = time.monotonic()
 
-    def _current(self, key):
+    def _current(self, key, owner):
         row = self.records.get(key)
-        if row and row.ended is not None and time.monotonic() - row.ended > 1800:
+        if not row or row.saturated or row.audience != owner:
+            return None
+        if row.ended is not None and time.monotonic() - row.ended > 1800:
             self._retire(key)
             return None
         # The CLI can use the same task_id for concurrent turns.
-        return None if row and self._overlap(key) else row
+        return None if key in self.overlaps else row
 
-    def status(self, key):
+    def status(self, key, owner):
         with self.lock:
-            row = self._current(key)
+            row = self._current(key, owner)
             return row.summary() if row else ""
 
-    def report(self, key, *, active=False, task_id=None):
+    def report(self, key, owner, *, active=False, task_id=None):
         with self.lock:
-            row = self._current(key)
+            row = self._current(key, owner)
             if (
                 not row
                 or active
@@ -362,7 +450,7 @@ class Ledger:
                 return
             row.evidence.observe(event, data, row.edits)
             if not is_todo:
-                if len(row.edits) + len(edits) <= 128:
+                if len(row.edits | edits) <= 128:
                     row.edits.update(edits)
                 else:
                     row.evidence.incomplete = True
@@ -372,7 +460,7 @@ class Ledger:
             elif update[0] > row.revision:
                 row.revision, row.pending = update
 
-    def note(self, key, event):
+    def note(self, key, event, owner):
         """At most two short checkpoints, spaced by at least four model calls."""
         count = event.api_call_count
         if type(count) is not int or count < 1:
@@ -381,6 +469,7 @@ class Ledger:
             row = self.records.get(key)
             if (
                 not row
+                or row.audience != owner
                 or not row.reminders
                 or row.ended is not None
                 or row.turn_id != event.turn_id
@@ -396,7 +485,7 @@ class Ledger:
             row.notices += 1
             return (PENDING if row.pending else CHECK) + row.request.hint()
 
-    def followup(self, key, event):
+    def followup(self, key, event, owner):
         reply = event.final_response
         if (
             not event.changed_paths
@@ -416,8 +505,12 @@ class Ledger:
             row = self.records.get(key)
             if (
                 not row
+                or row.audience != owner
                 or row.ended is not None
                 or row.platform != event.platform
+                or row.evidence.uncertain
+                or row.evidence.mutating
+                or row.evidence.running
                 or not paths.issubset(row.edits)
                 or signature in row.previous
                 or row.used != event.attempt

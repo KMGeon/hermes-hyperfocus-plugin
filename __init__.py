@@ -18,7 +18,7 @@ from .goals import draft
 from .policy import assess
 from .reminders import with_reminder
 from .sections import enabled, render_prompt
-from .turns import CHECK, Ledger, eligible, settings
+from .turns import CHECK, LOCAL, Ledger, audience, eligible, settings
 
 plugin = Plugin()
 plugin.system_prompt_section("hyperfocus", render_prompt)
@@ -34,6 +34,25 @@ def _available(services: Services) -> bool:
     return enabled(services) is True
 
 
+def _owner(ctx, event=None):
+    """Resolve the current caller each time, including commands and tool calls."""
+    try:
+        return audience(
+            ctx.session,
+            getattr(event, "platform", None),
+            getattr(event, "sender_id", None),
+        )
+    except Exception:  # noqa: BLE001 - no scope when the host cannot supply identity
+        return None
+
+
+def _active(ctx, event):
+    if not _available(ctx.services):
+        ledger.stop(ctx.services.profile_home)
+        return None
+    return _owner(ctx, event)
+
+
 @plugin.tool(
     available=_available, summary="Check observed progress on the current request"
 )
@@ -43,7 +62,9 @@ def hyperfocus_check(call: ToolCall) -> str:
         return "Hyperfocus off or unavailable."
     if not call.session_id or call.interrupted:
         return "No request observed in this scope."
-    return ledger.report(key(call, call), active=True, task_id=call.task_id)
+    return ledger.report(
+        key(call, call), _owner(call), active=True, task_id=call.task_id
+    )
 
 
 @plugin.command(
@@ -60,14 +81,11 @@ def command(ctx, raw_args):
     if action == "report":
         if not _available(ctx.services):
             return "Hyperfocus off or unavailable."
-        return ledger.report(key(ctx, ctx))
+        return ledger.report(key(ctx, ctx), _owner(ctx))
     if action not in {"on", "off", "status"}:
         return "Usage: /hyperfocus [status|on|off|report|goal <request>]"
     if action != "status":
-        if (
-            ctx.platform not in {"cli", "tui", "local", "gui", "desktop"}
-            or ctx.session.origin
-        ):
+        if ctx.platform not in LOCAL or _owner(ctx) is None or ctx.session.origin:
             return "Only a local Hermes client can change this profile's Hyperfocus setting."
         try:
             ctx.services.state.set("enabled", action == "on")
@@ -84,7 +102,7 @@ def command(ctx, raw_args):
         try:
             limit, reminders = settings(ctx.services)
             detail = f"\nFile-edit follow-ups: {limit}. Checkpoints: {'on' if reminders else 'off'}."
-            detail += ledger.status(key(ctx, ctx))
+            detail += ledger.status(key(ctx, ctx), _owner(ctx))
         except Exception:  # noqa: BLE001 - preserve the switch when inventory is unavailable
             detail = "\nCurrent limits unavailable."
     return (
@@ -101,7 +119,8 @@ def start(ctx, event):
     try:
         if ctx.session.fork_origin:
             return  # Detached background turns share the current conversation ID.
-        if enabled(ctx.services) is not True or not eligible(ctx, event):
+        owner = _active(ctx, event)
+        if owner is None or not eligible(event):
             ledger.stop(profile, event.session_id)
             return
         limit, reminders = settings(ctx.services)
@@ -109,18 +128,19 @@ def start(ctx, event):
         if request.quiet:
             limit, reminders = 0, False
         fresh = ledger.start(
-            key(ctx, event), event, limit, reminders, ctx.session.key, request
+            key(ctx, event), event, limit, reminders, ctx.session.key, request, owner
         )
-        if (
-            fresh
-            and reminders
-            and (
-                request.expected
-                or request.checks
-                or len(event.conversation_history) >= 24
-            )
-        ):
-            return AddContext(CHECK + request.hint())
+        if fresh and reminders:
+            # A generic "finish this work" preamble next to a skill index
+            # can make unrelated research look like a coding task.
+            if request.expected or request.checks:
+                return AddContext(
+                    "[Verification criteria]"
+                    + request.hint()
+                    + " For non-software work, skip coding skills."
+                )
+            if len(event.conversation_history) >= 24:
+                return AddContext(CHECK)
     except Exception:  # noqa: BLE001 - invalidate assistance on any setup failure
         ledger.stop(profile, event.session_id)
 
@@ -133,7 +153,15 @@ def started(ctx, event):
 
 @plugin.on(tool.finished)
 def observed(ctx, event):
-    if event.status in {"blocked", "denied", "cancelled"}:
+    if event.status in {
+        "blocked",
+        "denied",
+        "cancelled",
+        "canceled",
+        "timed_out",
+        "timeout",
+        "interrupted",
+    }:
         ledger.stop(ctx.services.profile_home, event.session_id, event.turn_id)
     elif event.tool_name in OBSERVE:
         ledger.observe(key(ctx, event), event)
@@ -143,11 +171,10 @@ def observed(ctx, event):
 def checkpoint(ctx, event):
     # Use a fixed, trusted instruction only. No synthetic user messages or tool edits.
     try:
-        if ctx.session.fork_origin or ctx.session.in_delegated_child(
-            include_subprocesses=True
-        ):
+        owner = _active(ctx, event)
+        if owner is None:
             return
-        note = ledger.note(key(ctx, event), event)
+        note = ledger.note(key(ctx, event), event, owner)
         if note:
             updated = with_reminder(event.request, event.api_mode, note)
             if updated:
@@ -158,8 +185,8 @@ def checkpoint(ctx, event):
 
 @plugin.on(turn.before_verify)
 def verify(ctx, event):
-    if event.session_id and not ctx.session.fork_origin:
-        note = ledger.followup(key(ctx, event), event)
+    if event.session_id and (owner := _active(ctx, event)) is not None:
+        note = ledger.followup(key(ctx, event), event, owner)
         if note:
             return ContinueTurn(note)
 
