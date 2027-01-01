@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import shlex
 from dataclasses import dataclass, field
 
 # Recognize a narrow set of single foreground commands. This is never an
@@ -10,13 +11,40 @@ from dataclasses import dataclass, field
 _CHECKS = {
     ("pytest",): "pytest",
     ("python", "-m", "pytest"): "pytest",
-    ("python3", "-m", "pytest"): "pytest",
     ("ruff", "check"): "ruff",
     ("npm", "test"): "npm test",
+    ("npm", "run", "test"): "npm test",
+    ("pnpm", "test"): "pnpm test",
+    ("yarn", "test"): "yarn test",
     ("npm", "run", "build"): "npm run build",
     ("tsc", "--noEmit"): "tsc",
 }
-_WORDS = re.compile(r"[A-Za-z0-9_.:/=-]+(?: +[A-Za-z0-9_.:/=-]+)*")
+# Runners hand over the exit code of the command that follows them.
+_RUNNERS = (("uv", "run"), ("poetry", "run"), ("npx",))
+# Quoted text may hold anything the shell leaves alone. Unquoted operators,
+# expansions and redirections stay unrecognized.
+_WORD = r"""(?:[A-Za-z0-9_.:/=-]|'[^'\n]*'|"[^"$\x60\\\n]*")+"""
+_WORDS = re.compile(rf"{_WORD}(?: +{_WORD})*")
+_CD = re.compile(rf"cd +{_WORD} *&& *")
+_READERS = {
+    "ls",
+    "pwd",
+    "cat",
+    "head",
+    "tail",
+    "wc",
+    "grep",
+    "rg",
+    "stat",
+    "which",
+    "diff",
+}
+_GIT_READERS = {"status", "diff", "log", "show", "rev-parse", "ls-files", "blame"}
+# Options that let a reader write a file or start another program.
+# Git accepts shortened names, so match from the first unambiguous letters.
+_ACTIVE_OPTION = re.compile(r"--(?:outp|ext-d|textc|hostname-bin|pre(?:=|$))")
+_JOIN = re.compile(r" *(?:&&|\|\||\||;) *")
+_DISCARD = re.compile(r" 2>(?:&1|/dev/null)(?= |$)")
 _SKIP = {
     "--help",
     "-h",
@@ -40,6 +68,7 @@ _SKIP = {
     "--if-present",
     "--show-config",
     "--showConfig",
+    "--exit-zero",
     "--listFilesOnly",
 }
 _MUTATIONS = {"delegate_task", "execute_code", "write_file", "patch"}
@@ -57,17 +86,96 @@ OBSERVE = {
 }
 
 
-def check_name(args):
+# Tools outside OBSERVE, such as MCP servers, can also edit files. Assume they do
+# unless the tool is known or named as a reader.
+_PASSIVE = {
+    "clarify",
+    "hyperfocus_check",
+    "memory",
+    "skill_view",
+    "skills_list",
+    "text_to_speech",
+    "vision_analyze",
+}
+_READ_VERBS = {
+    "read",
+    "get",
+    "list",
+    "search",
+    "find",
+    "fetch",
+    "query",
+    "view",
+    "show",
+}
+_WRITE_VERBS = {
+    *("write", "edit", "create", "update", "delete", "remove", "move", "rename"),
+    *("patch", "replace", "insert", "append", "save", "apply", "set", "put"),
+    *("run", "exec", "execute", "install", "upload"),
+}
+
+
+def may_change(name):
+    if not isinstance(name, str):
+        return True
+    if name in OBSERVE or name in _PASSIVE or name.startswith("browser_"):
+        return False
+    # A server name says nothing about the tool it offers.
+    tool = re.sub(r"(?<=[a-z])(?=[A-Z])", "_", name.rsplit("__", 1)[-1])
+    words = set(re.findall(r"[a-z]+", tool.lower()))
+    return not words & _READ_VERBS or bool(words & _WRITE_VERBS)
+
+
+def _command(args):
     cmd = args.get("command")
-    if (
-        args.get("background")
-        or not isinstance(cmd, str)
-        or len(cmd) > 2048
-        or not _WORDS.fullmatch(cmd)
-    ):
+    if args.get("background") or not isinstance(cmd, str) or len(cmd) > 2048:
         return None
-    parts = tuple(cmd.split())
+    return cmd
+
+
+def reads_only(args):
+    """True when every part of the command is a known reader."""
+    cmd = _command(args)
+    if cmd is None:
+        return False
+    for part in _JOIN.split(_CD.sub("", _DISCARD.sub("", cmd), count=1)):
+        if not _WORDS.fullmatch(part):
+            return False
+        words = shlex.split(part)
+        if any(_ACTIVE_OPTION.match(word) for word in words):
+            return False
+        if words[0] not in _READERS and not (
+            words[0] == "git" and len(words) > 1 and words[1] in _GIT_READERS
+        ):
+            return False
+    return True
+
+
+def check_name(args):
+    cmd = _command(args)
+    if cmd is None:
+        return None
+    if prefix := _CD.match(cmd):
+        cmd = cmd[prefix.end() :]
+    if not _WORDS.fullmatch(cmd):
+        return None
+    parts = tuple(shlex.split(cmd))
+    for runner in _RUNNERS:
+        if parts[: len(runner)] == runner:
+            parts = parts[len(runner) :]
+            break
+    if not parts:
+        return None
+    program = parts[0]
+    if "/bin/" in program or "/.bin/" in program:
+        program = program.rsplit("/", 1)[-1]
+    if re.fullmatch(r"python3?(?:\.\d+)?", program):
+        program = "python"
+    parts = (program, *parts[1:])
     if any(word.split("=", 1)[0] in _SKIP for word in parts):
+        return None
+    # Short for --exit-zero, which reports success whatever it finds.
+    if program == "ruff" and any(re.fullmatch(r"-[a-z]*e[a-z]*", w) for w in parts):
         return None
     if parts[:2] == ("tsc", "--noEmit") and (
         "false" in parts or parts.count("--noEmit") > 1
@@ -159,6 +267,8 @@ class Evidence:
                 return
             self.seen.add(token)
         if event.tool_name == "terminal":
+            if reads_only(event.args):
+                return
             label = check_name(event.args)
             args = _arguments(event.args, "command", "workdir", "cwd", "background")
             if not label or args is None:
@@ -201,6 +311,16 @@ class Evidence:
         if name in _MUTATIONS:
             self.mutating.discard(token)
             self.invalidate()
+        if (
+            name == "terminal"
+            and token not in self.running
+            and token not in self.mutating
+            and reads_only(event.args)
+            and data
+            and _exit(data) is not None
+        ):
+            # Looking at the result leaves earlier checks valid.
+            return
         if name == "terminal":
             began = self.running.pop(token, None)
             self.mutating.discard(token)
